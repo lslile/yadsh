@@ -37,13 +37,14 @@
  * (node list is -n not -w, timeout is -t, remote syntax is -S, transport is
  * -r/DSH_NODE_RSH), which is exactly why each dialect is its own binary.
  *
- * This first cut implements the flags the current engine can honor: target
- * selection (-n, -N, -a, noderange, DSH_NODE_LIST), transport (-r, -o, -l),
- * remote syntax (-S), fanout (-f), timeout (-t), streaming (-s), verify (-v),
- * -q (show config), -V, -h, and -X (ignore DSH_* env vars).  -C is accepted
- * but deferred to T15 (context modules).  Flags that need new engine support
- * (-z, -Q, -F, --log, -m, -T, -i, -c, -L) and remote-copy (-e/-E = T5) arrive
- * in later slices; they are not silently ignored here.
+ * This implements the flags the current engine can honor: target selection
+ * (-n, -N, -a, noderange, DSH_NODE_LIST), transport (-r, -o, -l), remote
+ * syntax (-S), fanout (-f), timeout (-t), streaming (-s), verify (-v),
+ * continue (-c), exit status (-z), -q (show config), -V, -h, and -X (ignore
+ * DSH_* env vars).  -C is accepted but deferred to T15 (context modules).
+ * Flags that need new engine support (-Q, -F, --log, -m, -T, -i, -L) and
+ * remote-copy (-e/-E = T5) arrive in later slices; they are not silently
+ * ignored here.
  */
 
 #include "includes.h"
@@ -481,7 +482,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 #endif
 	/* Leading '+': stop at the first non-option so the remote command's own
 	 * flags (e.g. `dsh.dsm -n h1 ls -l') are not parsed as dsh options. */
-	static const char optstring[] = "+acC:f:hl:n:N:o:qr:sS:t:vVX::";
+	static const char optstring[] = "+acC:f:hl:n:N:o:qr:sS:t:vVzX::";
 
 	while ((ch =
 #if defined(HAVE_GETOPT_LONG)
@@ -523,6 +524,9 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				break;
 			case 'v':
 				inv->verify = 1;
+				break;
+			case 'z':
+				inv->show_rc = 1;
 				break;
 			case 'l':
 				free(lflag);

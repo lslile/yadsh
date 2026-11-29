@@ -104,4 +104,29 @@ echo "$cfg" | grep -q 'fanout.*  *9$' || {
 "$DSH" -c -q >/dev/null || { echo "-c not accepted as an option"; exit 1; }
 "$DSH" --continue -q >/dev/null || { echo "--continue not accepted"; exit 1; }
 
+# -z reports every target's exit status, including a zero one.
+z=$(run_dsh -z -n "$HOSTS" echo ok 2>&1 | grep -c ': exit 0$')
+[ "$z" -eq 3 ] || { echo "-z: expected 3 'exit 0' lines, got $z"; exit 1; }
+
+# Without -z a zero status stays silent.
+run_dsh -n "$HOSTS" echo ok 2>&1 | grep -q ': exit 0$' && {
+	echo "zero exit status reported without -z"; exit 1; }
+
+# The exit-status line prints exactly once even when a descendant keeps the
+# output pipe open past the command's exit (an extra, intermediate stderr
+# flush).  A helper writes a partial stderr line and backgrounds a short sleep
+# that inherits the pipe; under -z the status must appear once, not per flush.
+# Keep the helper in the build directory (where fake-rcmd runs from), not under
+# $TMPDIR, so a noexec /tmp cannot fail this spuriously.
+helper="./exit-rc-helper.$$"
+cat > "$helper" <<'EOF'
+#!/bin/sh
+printf partial >&2
+sleep 1 &
+EOF
+chmod +x "$helper"
+n=$(run_dsh -z -n 127.0.0.1 "$helper" 2>&1 | grep -c ': exit 0$')
+rm -f "$helper"
+[ "$n" -eq 1 ] || { echo "-z printed the exit status $n times (expected 1)"; exit 1; }
+
 echo "dsh-dsm: OK"

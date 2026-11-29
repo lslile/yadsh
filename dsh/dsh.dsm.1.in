@@ -42,6 +42,7 @@
 .Op Fl t Ar timeout
 .Op Fl s
 .Op Fl v
+.Op Fl z
 .Op Fl c
 .Op Fl l Ar user
 .Op Fl o Dq Ar node_options
@@ -130,6 +131,11 @@ than holding and ordering it per target.  Output is then unsorted.
 .It Fl v
 Verify each target with a ping before running; a target that does not respond
 is dropped.
+.It Fl z
+Report the exit status of each target, including a zero status.  Without this
+flag only a non-zero exit status is reported.  Either way,
+.Nm
+exits with the number of targets whose command did not succeed.
 .It Fl c , Fl Fl continue
 In interactive mode, keep a target in the list even after a command returns a
 non-zero exit on it.  By default, once a command fails on a target (which, with
@@ -220,7 +226,7 @@ and
 .Fl D
 are reserved for pluggable context modules, not yet available.  Several
 defined flags
-.Pq Fl z , Fl Q , Fl F , Fl m , Fl T , Fl i , Fl L , --log
+.Pq Fl Q , Fl F , Fl m , Fl T , Fl i , Fl L , --log
 and script copy
 .Pq Fl e , Fl E
 are planned and are reported as not implemented rather than silently ignored.

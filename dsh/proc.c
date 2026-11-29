@@ -130,7 +130,14 @@ proc_output(FILE *file, struct process *proc, char **buffer, int *length, int fl
 		} while (tmp);
 	}
 
-	if (flush && proc->status && file == stderr)
+	/*
+	 * Report the target's exit status, once, on the final flush (flush == 2,
+	 * emitted only when the process is done and all output has drained - an
+	 * intermediate flush uses 1, so a descendant holding the pipe open cannot
+	 * make this print twice).  A non-zero status is always reported; with -z
+	 * (show_rc) a zero status is reported too, so every target shows its code.
+	 */
+	if (flush >= 2 && file == stderr && (proc->status || proc->show_rc))
 	{
 		if (proc->watchdog == -1)
 			print_host(file, "%-16s: killed by watchdog timer\n", proc->name);

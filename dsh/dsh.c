@@ -303,7 +303,7 @@ execute_command(const struct invocation *inv, int quiet, int timeout,
 				char *name = ptr->name;
 				if (!strcmp(inv->hn_method, "reliable"))
 					name = ptr->reliable;
-				queue_insert(ptr, name, argc, argv);
+				queue_insert(ptr, name, argc, argv, inv->show_rc);
 			} else {
 				debug_msg("%s not responding, dropped from collective\n",
 						ptr->name);

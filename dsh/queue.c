@@ -54,7 +54,7 @@ queue_max_slots(int set)
 }
 
 int
-queue_insert(struct member *ptr, char *name, int argc, char **argv)
+queue_insert(struct member *ptr, char *name, int argc, char **argv, int show_rc)
 {
 	struct process *new;
 	int		i;
@@ -67,6 +67,7 @@ queue_insert(struct member *ptr, char *name, int argc, char **argv)
 	new = (struct process *)malloc(sizeof(struct process));
 	memset(new, '\0', sizeof(struct process));
 	new->status = -1;
+	new->show_rc = show_rc;
 	new->pstdin = -1;
 	new->pstdout = -1;
 	new->pstderr = -1;
@@ -219,7 +220,9 @@ queue_run(const struct invocation *inv, int quiet, int signo)
 			if (!quiet)
 			{
 				proc_output(stdout, ptr, &ptr->outbuffer, &ptr->outcount, 1);
-				proc_output(stderr, ptr, &ptr->errbuffer, &ptr->errcount, 1);
+				/* flush == 2: final flush, so the exit-status line is
+				 * emitted here exactly once (see proc_output). */
+				proc_output(stderr, ptr, &ptr->errbuffer, &ptr->errcount, 2);
 			} else {
 				if (ptr->outcount)
 					free(ptr->outbuffer);

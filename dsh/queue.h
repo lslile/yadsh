@@ -38,6 +38,7 @@ typedef struct process
 	int		 status,
 			 done,
 			 signal,
+			 show_rc,	/* -z: report this target's exit status even if zero */
 			 pstdin,
 			 pstdout,
 			 pstderr,
@@ -56,7 +57,7 @@ typedef struct process
 int queue_max_slots(int);
 int queue_slots(void);
 int queue_load(void);
-int queue_insert(struct member *, char *, int, char **);
+int queue_insert(struct member *, char *, int, char **, int);
 int queue_delete(struct process *);
 int queue_run(const struct invocation *, int, int);
 int queue_set_watchdogs(time_t);

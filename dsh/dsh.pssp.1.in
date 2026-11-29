@@ -279,9 +279,13 @@ define a working collective.
 .Sh DIAGNOSTICS
 .Sh COMPATIBILITY
 .Nm Dsh
-is compatible with the IBM PSSP
+follows the grammar of the IBM PSSP
 .Nm
-command, with the following exceptions.
+command as defined in the IBM PSSP Command and Technical Reference, Volume 1
+(SA22-7351); that page is the authoritative specification for this dialect
+(see
+.Sx SEE ALSO ) .
+The following exceptions apply.
 .Fl a , Fl G ,
 and
 .Fl N
@@ -308,4 +312,9 @@ PURPOSE.
 .Xr rsh 1 ,
 .Xr ssh 1 ,
 .Xr dshbak 1
+.Pp
+IBM PSSP Command and Technical Reference, Volume 1 (SA22-7351), the
+.Nm
+command, the authoritative specification for the PSSP dialect:
+.Lk http://ps-2.kev009.com/pssp/cmdsv1/am0crmst08.html#HDRDSH
 .Pp

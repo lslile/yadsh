@@ -49,6 +49,8 @@ struct invocation
 	int	 quiet;		/* -q: list the collective, suppress host errors */
 	int	 echo;		/* -i: echo the collective and command first */
 	int	 verify;	/* -v: ping members before running */
+	int	 show_rc;	/* -z: report every target's exit status, including
+				 * zero (a non-zero status is always reported) */
 	int	 all;		/* -c/--continue: act on every member regardless
 				 * of its responding flag, so a node that returns
 				 * non-zero is not pruned from later interactive

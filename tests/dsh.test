@@ -30,4 +30,19 @@ if [ "$b" -ne 1 ]; then
 	echo "collate: expected 1 block, got $b"; printf '%s\n' "$coll"; exit 1
 fi
 
+# A zero exit status is not reported (dsh.pssp has no -z; see dsh-dsm.test for
+# the -z flag, which is a DSM-only option).
+out=$(run_dsh echo ok 2>&1)
+if printf '%s\n' "$out" | grep -q ': exit 0$'; then
+	echo "zero exit status reported without -z"; printf '%s\n' "$out"; exit 1
+fi
+
+# dsh's own exit code is the count of hosts whose command did not succeed:
+# false fails on all three, so the exit code is 3.
+rc=0
+run_dsh false >/dev/null 2>&1 || rc=$?
+if [ "$rc" -ne 3 ]; then
+	echo "exit code: expected 3 (one per failed host), got $rc"; exit 1
+fi
+
 echo "dsh: OK"
