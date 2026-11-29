@@ -171,3 +171,49 @@ jobs:
         env:
           ASAN_OPTIONS: abort_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+
+  # TSan runs natively on the runner, not in an AlmaLinux container like the
+  # ASan job: the default runner kernel sets vm.mmap_rnd_bits=32, which makes
+  # the TSan runtime abort at startup ("unexpected memory mapping").  The fix is
+  # to lower that sysctl, which needs a native runner -- a container cannot
+  # sysctl the host, and its seccomp profile also blocks `setarch -R`
+  # (personality(ADDR_NO_RANDOMIZE) -> EPERM).  AlmaLinux stays covered by the
+  # Build and ASan jobs; TSan race detection is toolchain-agnostic.
+  tsan:
+    name: ThreadSanitizer
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Make ASLR entropy TSan-compatible
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y autoconf automake gcc make libreadline-dev
+
+      - name: Regenerate the build system
+        run: autoreconf -fi
+
+      - name: Configure with ThreadSanitizer (PSSP dialect)
+        run: ./configure --enable-tsan
+
+      - name: Build
+        run: make
+
+      # halt_on_error keeps a genuine race a hard failure; the test harness
+      # hides the reason in test-suite.log, so dump it on any failure.
+      - name: Test under TSan
+        run: make check || { echo '----- tests/test-suite.log -----'; cat tests/test-suite.log; exit 1; }
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+
+      - name: Configure with ThreadSanitizer (DSM dialect)
+        run: |
+          make distclean
+          ./configure --enable-tsan --enable-dialect=dsm
+
+      - name: Build and test DSM under TSan
+        run: make && { make check || { echo '----- tests/test-suite.log -----'; cat tests/test-suite.log; exit 1; }; }
+        env:
+          TSAN_OPTIONS: halt_on_error=1

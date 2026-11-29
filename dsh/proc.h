@@ -33,12 +33,17 @@
 
 struct invocation;
 
+/* proc_read() return: > 0 bytes read, 0 end of output, PROC_READ_OOM on a
+ * buffer allocation failure (distinct from EOF so the caller can record the
+ * target as failed rather than silently truncate it). */
+#define PROC_READ_OOM	(-2)
+
 pid_t proc_spawn(struct process *);
 int proc_read(int, char **, int *);
-int proc_reap(struct process *);
+/* proc_output(): returns bytes consumed (>= 0), or < 0 if a buffer allocation
+ * failed and this chunk was dropped (the exit status is still reported). */
 int proc_output(FILE *, struct process *, char **, int *, int,
     const struct invocation *);
 void proc_set_log(FILE *);	/* --log destination (NULL = none) */
-void proc_sig_child(int signo);
 
 #endif /* _proc_h */

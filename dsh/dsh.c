@@ -246,104 +246,7 @@ run_local(const char *cmd)
 }
 #endif /* HAVE_READLINE */
 
-int
-execute_command(const struct invocation *inv, int quiet, int timeout,
-    int argc, char **argv)
-{
-	int		 rc = 0;
-	struct member	*ptr;
-	int		 watchdog = timeout,
-			 watchdogs_set = 0,
-			 queue_watchdog = 0;
-
-	signaled = 0;
-	sigcount = 0;
-
-	if (inv->echo)
-	{
-		char **cmdp = inv->remote_cmdv;
-		collective_display(inv);
-		printf("command: ");
-		while(*cmdp)
-			printf("%s ", *cmdp++);
-		printf("\n");
-	}
-
-	/* -T trace: show the resolved settings once before the fan-out. */
-	if (!quiet && inv->trace)
-		printf("dsh> trace: fanout=%d timeout=%d collate=%d hn_method=%s\n",
-		    inv->fanout, inv->timeout, inv->collate, inv->hn_method);
-
-	queue_max_slots(inv->fanout);
-	ptr = collective_get_next(NULL);
-	while (((ptr && !signaled) || queue_load()))
-	{
-		time_t now = time(NULL);
-		if (queue_slots() == 0)
-		{
-			if (watchdog > now)
-			{
-				debug_msg("queue watchdog expired\n");
-				queue_set_watchdogs(watchdog);
-				watchdogs_set = 1;
-			}
-			if (!watchdog)
-			{
-				debug_msg("setting watchdog on queue\n");
-				queue_watchdog = now + watchdog;
-			}
-		}
-		if (queue_slots() && queue_watchdog)
-		{
-			debug_msg("clearing watchdog on queue\n");
-			queue_watchdog = 0;
-		}
-
-		while (queue_slots() > 0 && (!signaled && ptr))
-		{
-			struct member	*next;
-			next = collective_get_next(ptr);
-			if (inv->all || ptr->responding)
-			{
-				char *name = ptr->name;
-				if (!strcmp(inv->hn_method, "reliable"))
-					name = ptr->reliable;
-				queue_insert(ptr, name, argc, argv, inv->show_rc);
-				if (!quiet && inv->monitor)
-					printf("dsh> %s: started\n", name);
-				if (!quiet && inv->trace)
-				{
-					int ti;
-					printf("dsh> %s: exec", name);
-					for (ti = 0; ti < argc; ti++)
-						printf(" %s",
-						    argv[ti] ? argv[ti] : name);
-					printf("\n");
-				}
-			} else {
-				debug_msg("%s not responding, dropped from collective\n",
-						ptr->name);
-				collective_drop_member(ptr);
-			}
-			ptr = next;
-		}
-		rc += queue_run(inv, quiet, signaled);
-
-		if (!ptr && queue_load() && !watchdogs_set)
-		{
-			queue_set_watchdogs(watchdog);
-			watchdogs_set = 1;
-		}
-	}
-
-	if (signaled > 0 && queue_load() > 0)
-	{
-		debug_msg("queued processes to be killed: %d\n",
-		    queue_load());
-	}
-
-	return rc;
-}
+/* execute_command() is the threaded engine, defined in engine.c. */
 
 int
 main(int argc, char **argv)
@@ -357,6 +260,15 @@ main(int argc, char **argv)
 	int			 rc = 0;
 
 	memset(&inv, 0, sizeof(inv));
+
+	/* Keep ssh from ever trying X11 forwarding or an askpass GUI.  Done once
+	 * here, in the single-threaded parent, because the engine fork()s from
+	 * worker threads where touching the environment is not async-signal-safe. */
+#if defined(HAVE_UNSETENV)
+	unsetenv("DISPLAY");
+#elif defined(HAVE_PUTENV)
+	putenv("DISPLAY=");
+#endif
 
 #if defined(HAVE_READLINE)
 	if (geteuid() == 0)
@@ -410,7 +322,19 @@ main(int argc, char **argv)
 	if (inv.verify)
 	{
 		char	*ping[] = { "ping", "-w", "4", NULL, NULL };
-		execute_command(&inv, 1, 10, 4, ping);
+		int	 vrc = execute_command(&inv, 1, 10, 4, ping);
+
+		/* The probe must reach every target before we trust the
+		 * responding flags: members default to responding=1, so any target
+		 * the probe did not actually run on would wrongly receive the
+		 * command.  Abort if the probe was interrupted (signaled, checked
+		 * before the next execute_command resets it) or could not run at
+		 * all (vrc < 0: no worker started). */
+		if (signaled || vrc < 0)
+		{
+			print_error("verify did not complete; command not run\n");
+			return 1;
+		}
 	}
 
 	/* --log: append this run's output to the log file. */
@@ -747,6 +671,11 @@ main(int argc, char **argv)
 		rc = execute_command(&inv, 0, inv.timeout,
 		    inv.remote_argc, inv.remote_argv);
 	}
+
+	/* execute_command returns -1 when it could not start any worker; the
+	 * error was already reported, so just fold it into a plain failure code. */
+	if (rc < 0)
+		rc = 1;
 
 	set_sig(SIGINT, SIG_DFL);
 	set_sig(SIGQUIT, SIG_DFL);

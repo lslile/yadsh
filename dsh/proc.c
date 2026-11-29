@@ -28,63 +28,6 @@
 
 #include "includes.h"
 
-volatile sig_atomic_t	sigchld = -1;
-
-void
-proc_sig_child(int signo)
-{
-	(void)signo;
-	sigchld++;
-}
-
-int
-proc_reap(struct process *queue)
-{
-	sigset_t	 newmask,
-			 oldmask;
-	pid_t	 	 pid = 0;
-	int 	 	 status,
-			 rc = 0;
-	struct process	*ptr;
-
-	if (!queue || !sigchld)
-		return 0;
-
-	sigemptyset(&newmask);
-	sigaddset(&newmask, SIGCHLD);
-	if (sigprocmask(SIG_BLOCK, &newmask, &oldmask) < 0)
-		perror("sigprocmask");
-
-	debug_msg("proc_reap() sigchld = %d\n", sigchld);
-
-	while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
-	{
-		ptr = queue;
-		while(ptr)
-		{
-			if (ptr->pid == pid)
-			{
-				debug_msg("process %d: exited %d\n",
-				    pid, WEXITSTATUS(status));
-				ptr->done = 1;
-				ptr->status = status;
-				ptr = (struct process *)NULL;
-				if (status)
-					rc++;
-			} else {
-				ptr = ptr->next;
-			}
-		}
-	}
-
-	sigchld = 0;
-
-	if (sigprocmask(SIG_SETMASK, &oldmask, NULL) < 0)
-		perror("sigprocmask");
-
-	return rc;
-}
-
 /* --log destination, shared across targets for one dsh run (set by dsh.c). */
 static FILE	*proc_log = (FILE *)NULL;
 
@@ -152,15 +95,28 @@ proc_output(FILE *file, struct process *proc, char **buffer, int *length,
 {
 	char	*tmp = (char *)NULL,
 		*out = (char *)NULL;
-	int	count = 0;
+	int	count = 0,
+		oom = 0;
 
 	debug_msg("proc_output(%s, %s, %p, %d, flush=%d)\n",
 			(file == stdout ? "stdout" : "stderr"),
 			proc->name, buffer, *length, flush);
 
-	if (*length)
+	if (*length && (out = malloc(sizeof(char) * (*length + 1))) == (char *)NULL)
 	{
-		out = malloc(sizeof(char) * (*length + 1));
+		/* Under memory pressure we cannot format this chunk.  Drop it and
+		 * free the buffer here (proc_read only frees the old buffer when
+		 * *length is non-zero, so clearing length without freeing would
+		 * leak it on the next successful read), then fall through to
+		 * report the exit status and return < 0 so the caller counts the
+		 * target as failed. */
+		free(*buffer);
+		*buffer = (char *)NULL;
+		*length = 0;
+		oom = 1;
+	}
+	else if (*length)
+	{
 		memset(out, '\0', sizeof(char) * (*length + 1));
 		memcpy(out, *buffer, *length);
 		tmp = out;
@@ -185,7 +141,13 @@ proc_output(FILE *file, struct process *proc, char **buffer, int *length,
 				if (*length)
 				{
 					*buffer = malloc(sizeof(char) * *length);
-					memcpy(*buffer, tmp, *length);
+					if (*buffer == (char *)NULL)
+					{
+						*length = 0;	/* drop remainder */
+						oom = 1;
+					}
+					else
+						memcpy(*buffer, tmp, *length);
 				}
 			}
 			tmp = sep;
@@ -228,7 +190,7 @@ proc_output(FILE *file, struct process *proc, char **buffer, int *length,
 	free(out);
 	out = (char *)NULL;
 
-	return count;
+	return oom ? -1 : count;
 }
 
 int
@@ -246,6 +208,8 @@ proc_read(int fd, char **buffer, int *length)
 		debug_msg("proc_read() got %d bytes\n", count);
 
 		tmp = (char *)malloc(sizeof(char) * (*length + count));
+		if (tmp == (char *)NULL)
+			return PROC_READ_OOM;	/* data already consumed from pipe */
 		memset(tmp, '\0', sizeof(char) * (*length + count));
 		if (*length)
 		{
@@ -263,38 +227,70 @@ proc_read(int fd, char **buffer, int *length)
 	return count;
 }
 
+/*
+ * Create a pipe whose two ends are close-on-exec, so a pipe this worker makes
+ * is not inherited across another worker's concurrent fork+exec (which would
+ * wedge this worker -- it would never see EOF on its own child's pipe).  This
+ * must be atomic: a plain pipe()+fcntl() leaves a window in which a peer's fork
+ * inherits the fd, so configure requires pipe2().  The child's own stdio comes
+ * from dup2(), which clears close-on-exec.
+ */
+static int
+open_pipe(int fds[2])
+{
+	return pipe2(fds, O_CLOEXEC);
+}
+
+static void
+close_pipe(int fds[2])
+{
+	if (fds[0] >= 0)
+		close(fds[0]);
+	if (fds[1] >= 0)
+		close(fds[1]);
+}
+
+/*
+ * Fork a child running proc->argv with its stdio on fresh pipes; the parent
+ * keeps the far ends in proc->pstdin/pstdout/pstderr and returns the child pid.
+ * Returns (pid_t)-1 on a pipe or fork failure WITHOUT exiting: a worker thread
+ * runs this concurrently with its peers, so exit() here would tear down the
+ * whole process (and abandon the other workers' running children).  The caller
+ * records the target as failed instead.
+ */
 pid_t
 proc_spawn(struct process *proc)
 {
 	pid_t	 pid;
-	int	 stdinpipe[2],
-		 stdoutpipe[2],
-		 stderrpipe[2];
+	int	 stdinpipe[2]  = { -1, -1 },
+		 stdoutpipe[2] = { -1, -1 },
+		 stderrpipe[2] = { -1, -1 };
 
-	if (sigchld == -1)
+	/* The engine reaps each child with waitpid(); no SIGCHLD handler. */
+
+	/* On failure leave errno set and stay silent: the caller (run_target)
+	 * prints the diagnostic, so it alone decides whether a quiet -v probe
+	 * reports it.  perror() here would leak during the quiet pass. */
+	if ((open_pipe(stdinpipe) != 0) ||
+	    (open_pipe(stdoutpipe) != 0) ||
+	    (open_pipe(stderrpipe) != 0))
 	{
-		struct sigaction sa;
-
-		sigemptyset(&sa.sa_mask);
-		sa.sa_flags = SA_RESTART;
-		sa.sa_handler = proc_sig_child;
-		if (sigaction(SIGCHLD, &sa, NULL) < 0)
-			perror("sigaction");
-		sigchld = 0;
-	}
-
-	if ((pipe(stdinpipe) != 0) ||
-	    (pipe(stdoutpipe) != 0) ||
-	    (pipe(stderrpipe) != 0))
-	{
-		perror("proc_spawn() pipe");
-		exit(1);
+		int e = errno;			/* close() may clobber errno */
+		close_pipe(stdinpipe);
+		close_pipe(stdoutpipe);
+		close_pipe(stderrpipe);
+		errno = e;
+		return (pid_t)-1;
 	}
 
 	if ((pid = fork()) < 0)
 	{
-		print_error("fork error!\n");
-		exit(1);
+		int e = errno;
+		close_pipe(stdinpipe);
+		close_pipe(stdoutpipe);
+		close_pipe(stderrpipe);
+		errno = e;
+		return (pid_t)-1;
 	}
 
 	if (pid > 0)
@@ -331,27 +327,26 @@ proc_spawn(struct process *proc)
 
 		return pid;
 	} else {
-		/* Child */
-		
 		/*
-		 * XXX Convince SSH that I am not going to talk to it, under any circumstances!
-		 *      na-na-na-na i'm not talking to you na-na-na-na
+		 * Child.  The engine fork()s from worker threads, so between here
+		 * and exec we use only async-signal-safe calls: no stdio (the
+		 * STD*_FILENO constants, not fileno()), no malloc, no environ
+		 * changes (DISPLAY is cleared once in the parent at startup
+		 * instead), and _exit rather than exit.  setsid(), dup2(), close()
+		 * and write() are all async-signal-safe.
 		 */
-#if defined HAVE_UNSETENV
-		unsetenv("DISPLAY");
-#elif defined HAVE_PUTENV
-		putenv("DISPLAY=");
-#endif
+		static const char dup2err[] = "dsh: proc_spawn dup2 failed\n";
+		static const char execerr[] = "dsh: subprocess failed to exec\n";
+
 		setsid();
 
-		if ((dup2(stdinpipe[0], fileno(stdin)) == -1) ||
-		    (dup2(stdoutpipe[1], fileno(stdout)) == -1) ||
-		    (dup2(stderrpipe[1], fileno(stderr)) == -1))
+		if ((dup2(stdinpipe[0], STDIN_FILENO) == -1) ||
+		    (dup2(stdoutpipe[1], STDOUT_FILENO) == -1) ||
+		    (dup2(stderrpipe[1], STDERR_FILENO) == -1))
 		{
-			perror("proc_spawn() dup2");
-			exit(1);
+			write(STDERR_FILENO, dup2err, sizeof(dup2err) - 1);
+			_exit(127);
 		}
-		/*fclose(stdin);*/
 		proc->pstdin = -1;
 		close(stdinpipe[0]);
 		close(stdinpipe[1]);
@@ -363,8 +358,7 @@ proc_spawn(struct process *proc)
 		/* exec sub process XXX */
 		execvp(proc->argv[0], proc->argv);
 
-		print_error("dsh: subprocess failed to exec: %s\n", strerror(errno));
-
-		exit(1); /* Failed to exec ! */
+		write(STDERR_FILENO, execerr, sizeof(execerr) - 1);
+		_exit(127); /* Failed to exec ! */
 	}
 }

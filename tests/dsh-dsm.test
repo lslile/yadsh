@@ -135,6 +135,20 @@ n=$(run_dsh -z -n 127.0.0.1 "$helper" 2>&1 | grep -c ': exit 0$')
 rm -f "$helper"
 [ "$n" -eq 1 ] || { echo "-z printed the exit status $n times (expected 1)"; exit 1; }
 
+# -t timeout: a target that overruns the deadline is killed and reported, and
+# dsh must not block waiting for it.  This exercises the threaded engine's
+# per-worker poll deadline (T4): the deadline fires even for a child that
+# produces no output.  An outer `timeout' (where available) turns a regression
+# (a hang) into a clean failure instead of a stuck test run.
+TO=""
+command -v timeout >/dev/null 2>&1 && TO="timeout 30"
+tc=0
+out=$($TO "$DSH" -r "$FAKE" -n 127.0.0.1,127.0.0.2 -t 2 sleep 30 2>&1) || tc=$?
+[ "$tc" -ne 124 ] || { echo "-t timeout: dsh hung past the deadline"; exit 1; }
+k=$(printf '%s\n' "$out" | grep -c 'killed by watchdog timer')
+[ "$k" -eq 2 ] || { echo "-t timeout: expected 2 watchdog kills, got $k"; \
+	printf '%s\n' "$out"; exit 1; }
+
 # -F: copy each target's output to <dir>/<target>.output while still printing
 # to the console.  Appends across runs.
 OD="./dsm-out.$$"

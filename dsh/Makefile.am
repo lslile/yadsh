@@ -1,8 +1,8 @@
 
 AM_CPPFLAGS =	$(RL_CFLAGS)
 
-AM_CFLAGS =	$(SANITIZE_FLAGS)
-AM_LDFLAGS =	$(SANITIZE_FLAGS)
+AM_CFLAGS =	$(SANITIZE_FLAGS) $(PTHREAD_CFLAGS)
+AM_LDFLAGS =	$(SANITIZE_FLAGS) $(PTHREAD_CFLAGS)
 
 # T14: one dialect binary per build (dsh.$(DIALECT)); a convenience `dsh'
 # symlink points at it (install-exec-hook below).  The engine, queue, output
@@ -14,10 +14,10 @@ COMMON_SOURCES = \
 		collective.c \
 		debug.c \
 		dsh.c \
+		engine.c \
 		invocation.c \
 		print.c \
 		proc.c \
-		queue.c	\
 		resolv.c
 
 if DIALECT_DSM

@@ -2,6 +2,9 @@
 dnl Process this file with autoconf to produce a configure script.
 AC_INIT([dsh], [m4_esyscmd_s([sh ./git-version-gen .tarball-version])])
 AC_CONFIG_HEADERS([config.h])
+dnl Expose pipe2() and friends (sets _GNU_SOURCE etc.) where the platform
+dnl offers them, so proc_spawn can create pipes with O_CLOEXEC atomically.
+AC_USE_SYSTEM_EXTENSIONS
 AM_INIT_AUTOMAKE([foreign])
 
 dnl Checks for programs.
@@ -20,11 +23,18 @@ AC_ARG_ENABLE([asan],
 AC_ARG_ENABLE([ubsan],
   [AS_HELP_STRING([--enable-ubsan], [build with UndefinedBehaviorSanitizer (-fsanitize=undefined)])],
   [enable_ubsan=$enableval], [enable_ubsan=no])
+AC_ARG_ENABLE([tsan],
+  [AS_HELP_STRING([--enable-tsan], [build with ThreadSanitizer (-fsanitize=thread)])],
+  [enable_tsan=$enableval], [enable_tsan=no])
 SANITIZE_FLAGS=
+AS_IF([test "x$enable_tsan" = xyes && test "x$enable_asan" = xyes],
+  [AC_MSG_ERROR([--enable-tsan cannot be combined with --enable-asan])])
 AS_IF([test "x$enable_asan" = xyes],
   [SANITIZE_FLAGS="$SANITIZE_FLAGS -fsanitize=address"])
 AS_IF([test "x$enable_ubsan" = xyes],
   [SANITIZE_FLAGS="$SANITIZE_FLAGS -fsanitize=undefined"])
+AS_IF([test "x$enable_tsan" = xyes],
+  [SANITIZE_FLAGS="$SANITIZE_FLAGS -fsanitize=thread"])
 AS_IF([test -n "$SANITIZE_FLAGS"],
   [SANITIZE_FLAGS="$SANITIZE_FLAGS -fno-omit-frame-pointer -g"])
 AC_SUBST([SANITIZE_FLAGS])
@@ -54,6 +64,14 @@ dnl Checks for libraries.
 AC_SEARCH_LIBS(inet_aton, resolv)
 AC_SEARCH_LIBS(gethostbyname, nsl)
 AC_SEARCH_LIBS(basename, gen)
+
+dnl POSIX threads (T4 engine).  -pthread sets the right compile/link mode on
+dnl gcc/clang; AC_SEARCH_LIBS also links the library explicitly where the flag
+dnl alone does not (e.g. -lpthreads on AIX).
+PTHREAD_CFLAGS="-pthread"
+AC_SUBST([PTHREAD_CFLAGS])
+AC_SEARCH_LIBS([pthread_create], [pthread pthreads], [],
+  [AC_MSG_ERROR([POSIX threads are required to build the dsh engine])])
 
 dnl ******************************
 dnl readline checking
@@ -286,7 +304,14 @@ dnl Checks for library functions.
 AC_FUNC_MMAP
 AC_TYPE_SIGNAL
 AC_FUNC_VPRINTF
-AC_CHECK_FUNCS(unsetenv putenv select strdup strerror getopt_long readline add_history read_history write_history append_history)
+AC_CHECK_FUNCS(unsetenv putenv select strdup strerror getopt_long readline add_history read_history write_history append_history pipe2)
+
+dnl The threaded engine fork()s from worker threads, so each pipe must be created
+dnl close-on-exec atomically (a plain pipe()+fcntl() leaves a window in which a
+dnl peer worker's fork inherits the fd).  Require pipe2(); every supported target
+dnl (EL7+, the BSDs) provides it.
+AS_IF([test "x$ac_cv_func_pipe2" != xyes],
+  [AC_MSG_ERROR([pipe2() is required: the threaded engine needs atomic close-on-exec pipe creation.])])
 
 AC_EXEEXT
 AC_CONFIG_FILES([Makefile dsh/Makefile dshbak/Makefile contrib/Makefile tests/Makefile dsh.spec])

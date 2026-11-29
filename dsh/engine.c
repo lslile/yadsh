@@ -1,0 +1,482 @@
+/*
+ * Copyright (c) 2004-2024, Larry Lile <lile@users.sourceforge.net>
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice unmodified, this list of conditions, and the following
+ *    disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ */
+
+/*
+ * Threaded execution engine (T4).  A bounded pool of worker threads (one per
+ * fanout slot) pulls targets from the collective; each worker runs one target
+ * to completion with its own fork+exec and a private poll() loop, then takes
+ * the next.  This replaces the single-threaded select()/SIGCHLD reactor: no
+ * central multiplexer, no hot-spin (poll blocks), and the per-command timeout
+ * is a per-worker poll() deadline rather than a shared watchdog.
+ *
+ * Output is serialized by one mutex: a worker holds it only while emitting
+ * (through proc_output, which already handles the console, -Q, -F files, --log,
+ * -z and -m/-T), so lines from different targets never interleave.  With
+ * collation on (the default) a worker buffers its target's output and emits the
+ * whole block at completion; with -s it emits each line as it arrives.
+ */
+
+#include "includes.h"
+
+#include <pthread.h>
+#include <poll.h>
+
+/* Longest a worker's poll() ever blocks, so it rechecks `signaled` and the
+ * per-target deadline promptly (and the poll timeout stays a small constant,
+ * immune to int overflow) even when a child produces no output. */
+#define POLL_TICK_MS	200
+
+/* Set by dsh.c's SIGINT/SIGQUIT handler; workers stop dispatching and kill
+ * their current child.  sigcount escalates a repeated Ctrl-C to a hard exit. */
+extern volatile sig_atomic_t signaled;
+extern volatile sig_atomic_t sigcount;
+
+static pthread_mutex_t	out_mtx = PTHREAD_MUTEX_INITIALIZER;	/* output + rc */
+static pthread_mutex_t	cur_mtx = PTHREAD_MUTEX_INITIALIZER;	/* work cursor */
+
+/* Per-run shared state (execute_command runs one at a time, never nested). */
+static const struct invocation	*g_inv;
+static struct member		*g_cur;		/* next target to dispatch */
+static int			 g_quiet;
+static int			 g_timeout;	/* seconds, 0 = wait forever */
+static int			 g_argc;
+static char			**g_argv;	/* template; NULL slot = hostname */
+static int			 g_rc;		/* failed-target count */
+
+/*
+ * Hand out the next dispatchable target, skipping ones already known not to
+ * respond (unless -c/--continue keeps them).  Returns NULL when the collective
+ * is drained or a signal has asked us to stop.
+ */
+static struct member *
+next_target(void)
+{
+	struct member	*m = (struct member *)NULL;
+
+	pthread_mutex_lock(&cur_mtx);
+	while (!signaled && g_cur != (struct member *)NULL)
+	{
+		m = g_cur;
+		g_cur = collective_get_next(g_cur);
+		if (g_inv->all || m->responding)
+			break;
+		m = (struct member *)NULL;	/* not responding: skip */
+	}
+	if (signaled)
+		m = (struct member *)NULL;
+	pthread_mutex_unlock(&cur_mtx);
+	return m;
+}
+
+/*
+ * Build this target's argv from the shared template, filling the single NULL
+ * slot with the hostname.  Each worker needs its own copy because the runs are
+ * concurrent; the strings themselves are shared read-only.
+ */
+static char **
+build_argv(const char *name)
+{
+	char	**av;
+	int	  i;
+
+	if ((av = (char **)malloc((g_argc + 1) * sizeof(*av))) == (char **)NULL)
+		return (char **)NULL;
+	for (i = 0; i < g_argc; i++)
+		av[i] = g_argv[i] ? g_argv[i] : (char *)name;
+	av[g_argc] = (char *)NULL;
+	return av;
+}
+
+/* Run one target to completion: fork+exec, drain its pipes, emit, reap. */
+static void
+run_target(struct member *m)
+{
+	const struct invocation	*inv = g_inv;
+	const char		*name;
+	struct process		 proc;
+	time_t			 deadline;
+	int			 killed = 0, io_fail = 0;
+
+	name = (strcmp(inv->hn_method, "reliable") == 0) ? m->reliable : m->name;
+
+	memset(&proc, 0, sizeof(proc));
+	proc.member = m;
+	proc.name = (char *)name;
+	proc.status = 0;
+	proc.pstdin = proc.pstdout = proc.pstderr = -1;
+	proc.show_rc = inv->show_rc;
+	if ((proc.argv = build_argv(name)) == (char **)NULL)
+	{
+		/* Out of memory: count this target as failed rather than skip it
+		 * silently, so the exit status still reflects it. */
+		pthread_mutex_lock(&out_mtx);
+		if (!g_quiet)
+			fprintf(stderr, "dsh: %s: out of memory\n", name);
+		g_rc++;
+		pthread_mutex_unlock(&out_mtx);
+		/* A probe we could not even run has not verified the target, so
+		 * do not leave it marked up (-v would then send it the command). */
+		if (m->responding)
+			m->responding = 0;
+		return;
+	}
+
+	pthread_mutex_lock(&out_mtx);
+	if (!g_quiet && inv->monitor)
+		printf("dsh> %s: started\n", name);
+	if (!g_quiet && inv->trace)
+	{
+		int	ti;
+
+		printf("dsh> %s: exec", name);
+		for (ti = 0; ti < g_argc; ti++)
+			printf(" %s", g_argv[ti] ? g_argv[ti] : name);
+		printf("\n");
+	}
+	pthread_mutex_unlock(&out_mtx);
+
+	proc.pid = proc_spawn(&proc);		/* returns pid; sets pstdin/out/err */
+	if (proc.pid < 0)
+	{
+		/* Pipe/fork failure (e.g. the fd limit under a high fanout): fail
+		 * this one target rather than abort the whole run.  proc_spawn left
+		 * the fds closed and errno set, and stays silent so a quiet -v probe
+		 * does not leak this diagnostic. */
+		int	e = errno;
+
+		pthread_mutex_lock(&out_mtx);
+		if (!g_quiet)
+			fprintf(stderr, "dsh: %s: cannot start remote command: "
+			    "%s\n", name, strerror(e));
+		g_rc++;
+		pthread_mutex_unlock(&out_mtx);
+		if (m->responding)
+			m->responding = 0;
+		free(proc.argv);
+		return;
+	}
+	if (proc.pstdin >= 0)			/* EOF the child's stdin */
+	{
+		close(proc.pstdin);
+		proc.pstdin = -1;
+	}
+
+	deadline = (g_timeout > 0) ? time(NULL) + g_timeout : 0;
+
+	/* Drain the child's output while honoring the per-target timeout and a
+	 * SIGINT/SIGQUIT.  poll() waits at most POLL_TICK_MS, so every worker
+	 * rechecks `signaled` and the deadline even when it would otherwise block
+	 * forever (timeout 0 and a child that produces nothing).  That also closes
+	 * the check-then-poll window and keeps the poll timeout a small constant,
+	 * so no (deadline - now) millisecond value can overflow an int. */
+	for (;;)
+	{
+		struct pollfd	pfd[2];
+		int		nfd = 0, oi = -1, ei = -1, pr, r;
+
+		if (signaled)
+		{
+			killed = 1;
+			break;
+		}
+		if (deadline && time(NULL) >= deadline)
+		{
+			killed = 2;		/* timeout */
+			break;
+		}
+
+		if (proc.pstdout < 0 && proc.pstderr < 0)
+		{
+			/* Output drained, but the child may still be running (it can
+			 * close its pipes and linger); reap without blocking so the
+			 * deadline and signal checks above keep applying. */
+			if (waitpid(proc.pid, &proc.status, WNOHANG) == proc.pid)
+			{
+				proc.pid = 0;
+				break;
+			}
+			poll((struct pollfd *)NULL, (nfds_t)0, POLL_TICK_MS);
+			continue;
+		}
+
+		if (proc.pstdout >= 0)
+		{
+			pfd[nfd].fd = proc.pstdout;
+			pfd[nfd].events = POLLIN;
+			oi = nfd++;
+		}
+		if (proc.pstderr >= 0)
+		{
+			pfd[nfd].fd = proc.pstderr;
+			pfd[nfd].events = POLLIN;
+			ei = nfd++;
+		}
+
+		pr = poll(pfd, (nfds_t)nfd, POLL_TICK_MS);
+		if (pr < 0)
+		{
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (pr == 0)
+			continue;		/* tick: recheck signal/deadline */
+
+		if (oi >= 0 && (pfd[oi].revents & (POLLIN | POLLHUP | POLLERR)))
+		{
+			r = proc_read(proc.pstdout, &proc.outbuffer,
+			    &proc.outcount);
+			if (r == PROC_READ_OOM)
+			{
+				/* We lost a chunk we cannot buffer: the target's
+				 * output is now truncated, so fail it rather than
+				 * close quietly and maybe report success. */
+				io_fail = 1;
+				close(proc.pstdout);
+				proc.pstdout = -1;
+			}
+			else if (r <= 0)
+			{
+				close(proc.pstdout);
+				proc.pstdout = -1;
+			}
+			else if (g_quiet)
+			{
+				/* verify probe: the output is never emitted, so
+				 * drop it now rather than let it grow unbounded. */
+				free(proc.outbuffer);
+				proc.outbuffer = (char *)NULL;
+				proc.outcount = 0;
+			}
+			else if (!inv->collate)
+			{
+				pthread_mutex_lock(&out_mtx);
+				if (proc_output(stdout, &proc, &proc.outbuffer,
+				    &proc.outcount, 0, inv) < 0)
+					io_fail = 1;
+				pthread_mutex_unlock(&out_mtx);
+			}
+		}
+		if (ei >= 0 && (pfd[ei].revents & (POLLIN | POLLHUP | POLLERR)))
+		{
+			r = proc_read(proc.pstderr, &proc.errbuffer,
+			    &proc.errcount);
+			if (r == PROC_READ_OOM)
+			{
+				io_fail = 1;
+				close(proc.pstderr);
+				proc.pstderr = -1;
+			}
+			else if (r <= 0)
+			{
+				close(proc.pstderr);
+				proc.pstderr = -1;
+			}
+			else if (g_quiet)
+			{
+				free(proc.errbuffer);
+				proc.errbuffer = (char *)NULL;
+				proc.errcount = 0;
+			}
+			else if (!inv->collate)
+			{
+				pthread_mutex_lock(&out_mtx);
+				if (proc_output(stderr, &proc, &proc.errbuffer,
+				    &proc.errcount, 0, inv) < 0)
+					io_fail = 1;
+				pthread_mutex_unlock(&out_mtx);
+			}
+		}
+	}
+
+	if (killed)
+	{
+		int	g;
+
+		kill(proc.pid, SIGTERM);
+		if (killed == 2)
+			proc.watchdog = -1;	/* proc_output: "killed by watchdog" */
+		for (g = 0; g < 40 && proc.pid != 0; g++)	/* ~2s SIGTERM grace */
+		{
+			if (waitpid(proc.pid, &proc.status, WNOHANG) == proc.pid)
+			{
+				proc.pid = 0;
+				break;
+			}
+			poll((struct pollfd *)NULL, (nfds_t)0, 50);
+		}
+		if (proc.pid != 0)
+		{
+			kill(proc.pid, SIGKILL);
+			waitpid(proc.pid, &proc.status, 0);
+			proc.pid = 0;
+		}
+	}
+	if (proc.pstdout >= 0)
+	{
+		close(proc.pstdout);
+		proc.pstdout = -1;
+	}
+	if (proc.pstderr >= 0)
+	{
+		close(proc.pstderr);
+		proc.pstderr = -1;
+	}
+	if (proc.pid != 0)
+		waitpid(proc.pid, &proc.status, 0);
+
+	/* Final flush and the exit-status line, serialized.  A quiet run (the -v
+	 * reachability probe) emits nothing to the console. */
+	pthread_mutex_lock(&out_mtx);
+	if (!g_quiet)
+	{
+		if (proc_output(stdout, &proc, &proc.outbuffer,
+		    &proc.outcount, 1, inv) < 0)
+			io_fail = 1;
+		if (proc_output(stderr, &proc, &proc.errbuffer,
+		    &proc.errcount, 2, inv) < 0)
+			io_fail = 1;
+		if (io_fail)
+			fprintf(stderr, "dsh: %s: output truncated (out of "
+			    "memory)\n", name);
+		if (inv->monitor)
+			printf("dsh> %s: completed\n", name);
+	}
+	/* Failure = non-zero exit, a timeout kill, or output we could not buffer. */
+	if (proc.status || killed == 2 || io_fail)
+		g_rc++;
+	pthread_mutex_unlock(&out_mtx);
+
+	/* "responding" drives -v verify and the documented interactive drop: a
+	 * target is marked down when its command exits non-zero or we timed it out
+	 * (unreachable).  A user SIGINT/SIGQUIT leaves the flag untouched.  Only
+	 * this worker touches this member. */
+	if (m->responding)
+	{
+		if (killed != 1)	/* 1 = user abort: leave as-is */
+			m->responding =
+			    (proc.status || killed == 2 || io_fail) ? 0 : 1;
+	}
+
+	if (proc.out_fp != (FILE *)NULL)
+		fclose(proc.out_fp);
+	if (proc.err_fp != (FILE *)NULL)
+		fclose(proc.err_fp);
+	free(proc.outbuffer);
+	free(proc.errbuffer);
+	free(proc.argv);
+}
+
+static void *
+worker(void *arg)
+{
+	struct member	*m;
+
+	(void)arg;
+	while ((m = next_target()) != (struct member *)NULL)
+		run_target(m);
+	return (void *)NULL;
+}
+
+/*
+ * Run argv on every responding target, up to inv->fanout at a time.  quiet
+ * suppresses per-target output (used for the -v ping probe); timeout is the
+ * per-command deadline in seconds (0 = wait forever).  Returns the number of
+ * targets whose command did not succeed (>= 0), or -1 if no worker could be
+ * started (nothing ran) -- which the -v probe uses to refuse to proceed.
+ */
+int
+execute_command(const struct invocation *inv, int quiet, int timeout,
+    int argc, char **argv)
+{
+	pthread_t	*tids;
+	struct member	*m;
+	int		 nthreads, hosts = 0, i, started = 0;
+
+	signaled = 0;		/* fresh run: do not inherit a prior signal */
+	sigcount = 0;
+
+	g_inv = inv;
+	g_quiet = quiet;
+	g_timeout = timeout;
+	g_argc = argc;
+	g_argv = argv;
+	g_rc = 0;
+	g_cur = collective_get_next((struct member *)NULL);
+
+	if (!quiet && inv->echo)
+	{
+		char	**cmdp = inv->remote_cmdv;
+
+		collective_display(inv);
+		printf("command: ");
+		while (*cmdp)
+			printf("%s ", *cmdp++);
+		printf("\n");
+	}
+	if (!quiet && inv->trace)
+		printf("dsh> trace: fanout=%d timeout=%d collate=%d hn_method=%s\n",
+		    inv->fanout, timeout, inv->collate, inv->hn_method);
+
+	for (m = g_cur; m != (struct member *)NULL; m = collective_get_next(m))
+		hosts++;
+	if (hosts == 0)
+		return 0;
+
+	nthreads = (inv->fanout > 0) ? inv->fanout : 1;
+	if (nthreads > hosts)
+		nthreads = hosts;		/* no idle workers */
+
+	if ((tids = (pthread_t *)malloc(nthreads * sizeof(*tids))) == NULL)
+	{
+		print_error("out of memory starting worker threads\n");
+		return -1;		/* could not run: nothing was dispatched */
+	}
+	for (i = 0; i < nthreads; i++)
+	{
+		if (pthread_create(&tids[i], NULL, worker, NULL) != 0)
+		{
+			print_error("pthread_create failed\n");
+			break;
+		}
+		started++;
+	}
+	for (i = 0; i < started; i++)
+		pthread_join(tids[i], NULL);
+	free(tids);
+
+	/* One live worker drains the whole queue, so a partial create failure
+	 * still runs every target.  If not one started, nothing ran at all:
+	 * return -1 (could not run), distinct from a >= 0 failed-target count, so
+	 * a caller -- notably the -v probe -- can tell "no target verified" from
+	 * "all targets failed" and refuse to proceed. */
+	if (started == 0)
+		return -1;
+
+	return g_rc;
+}

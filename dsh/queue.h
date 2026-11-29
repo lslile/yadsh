@@ -56,12 +56,4 @@ typedef struct process
 			 timer;
 } process_t;
 
-int queue_max_slots(int);
-int queue_slots(void);
-int queue_load(void);
-int queue_insert(struct member *, char *, int, char **, int);
-int queue_delete(struct process *);
-int queue_run(const struct invocation *, int, int);
-int queue_set_watchdogs(time_t);
-
 #endif /* _queue_h */
