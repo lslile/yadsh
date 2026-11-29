@@ -49,7 +49,10 @@ struct invocation
 	int	 quiet;		/* -q: list the collective, suppress host errors */
 	int	 echo;		/* -i: echo the collective and command first */
 	int	 verify;	/* -v: ping members before running */
-	int	 all;		/* -c: include members not known to respond */
+	int	 all;		/* -c/--continue: act on every member regardless
+				 * of its responding flag, so a node that returns
+				 * non-zero is not pruned from later interactive
+				 * commands (the documented continue behavior) */
 	int	 collate;	/* DSH_COLLATE: buffer each host's output */
 	int	 fanout;	/* -f / FANOUT: max concurrent remote children */
 	int	 timeout;	/* DSH_TIMEOUT: per-command watchdog seconds */

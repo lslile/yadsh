@@ -98,4 +98,10 @@ echo "$cfg" | grep -q 'fanout.*  *9$' || {
 # the usage error.
 "$DSH" -v -q >/dev/null || { echo "-v not accepted as an option"; exit 1; }
 
+# -c / --continue (interactive keep-node) is a distinct flag from -C (context).
+# It must parse as an option in its own right, not error.  -C still takes an
+# argument and remains the (T15) context selector, checked earlier.
+"$DSH" -c -q >/dev/null || { echo "-c not accepted as an option"; exit 1; }
+"$DSH" --continue -q >/dev/null || { echo "--continue not accepted"; exit 1; }
+
 echo "dsh-dsm: OK"

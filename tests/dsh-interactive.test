@@ -132,4 +132,30 @@ if grep -q 'yadsh-marker' "$DSH_TEST_HOSTLOG"; then
 	cat "$DSH_TEST_HOSTLOG"; exit 1
 fi
 
+# Documented default (PSSP and DSM): in interactive mode, once a command fails
+# on a target, no further commands are sent to it this session unless -c is
+# given.  With ssh this includes the remote command itself exiting non-zero.
+# Run a failing command, then a succeeding one, and confirm the second does NOT
+# reach the host.
+: > "$DSH_TEST_HOSTLOG"
+out=$(printf 'false\necho should-not-run\nexit\n' | \
+	RCMD_PGM=secrshell DSH_REMOTE_CMD="$REMOTE" "$DSH" -w 127.0.0.2 2>&1 || true)
+# Match the tagged command OUTPUT line ("host : should-not-run"), not the
+# echoed prompt line ("dsh> echo should-not-run") that readline prints when
+# stdin is a pipe.
+if printf '%s\n' "$out" | grep -q '127\.0\.0\.2 *: should-not-run$'; then
+	echo "node not dropped after a failing command (interactive default should drop)"
+	printf '%s\n' "$out"; exit 1
+fi
+
+# -c / --continue keeps the node in the list despite the non-zero exit, so the
+# later command still runs on it.
+: > "$DSH_TEST_HOSTLOG"
+out=$(printf 'false\necho still-here\nexit\n' | \
+	RCMD_PGM=secrshell DSH_REMOTE_CMD="$REMOTE" "$DSH" -c -w 127.0.0.2 2>&1 || true)
+printf '%s\n' "$out" | grep -q '127\.0\.0\.2 *: still-here$' || {
+	echo "-c did not keep the node after a non-zero exit"
+	printf '%s\n' "$out"; exit 1
+}
+
 echo "dsh-interactive: OK"

@@ -471,6 +471,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		{ "version",      no_argument,       NULL, 'V' },
 		{ "help",         no_argument,       NULL, 'h' },
 		{ "show-config",  no_argument,       NULL, 'q' },
+		{ "continue",     no_argument,       NULL, 'c' },
 		{ "context",      required_argument, NULL, 'C' },
 		{ "node-rsh",     required_argument, NULL, 'r' },
 		{ "node-options", required_argument, NULL, 'o' },
@@ -480,7 +481,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 #endif
 	/* Leading '+': stop at the first non-option so the remote command's own
 	 * flags (e.g. `dsh.dsm -n h1 ls -l') are not parsed as dsh options. */
-	static const char optstring[] = "+aC:f:hl:n:N:o:qr:sS:t:vVX::";
+	static const char optstring[] = "+acC:f:hl:n:N:o:qr:sS:t:vVX::";
 
 	while ((ch =
 #if defined(HAVE_GETOPT_LONG)
@@ -503,6 +504,13 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				break;
 			case 'a':
 				aflag = 1;
+				break;
+			case 'c':
+				/* -c/--continue: in interactive mode, keep sending
+				 * to a node even after a command returns non-zero.
+				 * inv->all makes execute_command dispatch to every
+				 * member regardless of its responding flag. */
+				inv->all = 1;
 				break;
 			case 'f':
 				fflag = atoi(optarg);

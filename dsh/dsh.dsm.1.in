@@ -42,6 +42,7 @@
 .Op Fl t Ar timeout
 .Op Fl s
 .Op Fl v
+.Op Fl c
 .Op Fl l Ar user
 .Op Fl o Dq Ar node_options
 .Op Fl r Ar node_remote_shell
@@ -129,6 +130,12 @@ than holding and ordering it per target.  Output is then unsorted.
 .It Fl v
 Verify each target with a ping before running; a target that does not respond
 is dropped.
+.It Fl c , Fl Fl continue
+In interactive mode, keep a target in the list even after a command returns a
+non-zero exit on it.  By default, once a command fails on a target (which, with
+.Xr ssh 1 ,
+includes the remote command itself exiting non-zero, since ssh reports that as
+its own status) no further commands this session are sent to that target.
 .It Fl l Ar user
 Run the remote command as
 .Ar user
@@ -213,7 +220,7 @@ and
 .Fl D
 are reserved for pluggable context modules, not yet available.  Several
 defined flags
-.Pq Fl z , Fl Q , Fl F , Fl m , Fl T , Fl i , Fl c , Fl L , --log
+.Pq Fl z , Fl Q , Fl F , Fl m , Fl T , Fl i , Fl L , --log
 and script copy
 .Pq Fl e , Fl E
 are planned and are reported as not implemented rather than silently ignored.
