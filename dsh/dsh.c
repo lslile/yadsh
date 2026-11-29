@@ -333,16 +333,20 @@ int
 main(int argc, char **argv)
 {
 	struct invocation	 inv;
-	char			*wcoll = (char *)NULL,
-				*prompt;
+	char			*wcoll = (char *)NULL;
+#if defined(HAVE_READLINE)
+	char			*prompt;		/* only the readline loop uses it */
+#endif
 	int			 rc = 0;
 
 	memset(&inv, 0, sizeof(inv));
 
+#if defined(HAVE_READLINE)
 	if (geteuid() == 0)
 		prompt = "dsh# ";
 	else
 		prompt = "dsh> ";
+#endif
 
 	/* Turn argv and the environment into the canonical invocation. */
 	parse_invocation(argc, argv, &inv);
@@ -505,9 +509,43 @@ main(int argc, char **argv)
 					run_local(s + 1);
 					continue;
 				} else {
-					inv.remote_argv[inv.remote_argc - 1] = strdup(s);
+					/*
+					 * Interactive mode parsed with no command, so
+					 * remote_argv is the template
+					 *   [rcmd, opts, -l user, <NULL host>, PATH-setup]
+					 * carrying exactly one NULL slot - the hostname,
+					 * which queue_insert fills per target.  Append the
+					 * typed line as one trailing argument on a private
+					 * copy and run that.  Overwriting remote_argv's last
+					 * slot (the old behavior) clobbered either the NULL
+					 * host slot (so the command ran in the host position:
+					 * "ssh <command>") or the PATH-setup word.  ssh/rsh
+					 * hand the trailing argument to the remote shell
+					 * verbatim, so no local word-splitting is wanted.
+					 */
+					int    ac = inv.remote_argc;
+					char **av = malloc(sizeof(*av) * (ac + 2));
+
+					if (av == NULL)
+					{
+						print_error("out of memory building command\n");
+						rc = 1;	/* command never ran: fail, don't exit 0 */
+						break;
+					}
+					memcpy(av, inv.remote_argv, sizeof(*av) * ac);
+					av[ac]     = s;		/* typed command, one arg */
+					av[ac + 1] = (char *)NULL;
+					/* Make -i echo report this command, not the empty
+					 * template tail. */
+					inv.remote_cmdv = &av[ac];
+					inv.cmd_argc = 1;
 					rc = execute_command(&inv, 0, inv.timeout,
-							inv.remote_argc, inv.remote_argv);
+							ac + 1, av);
+					free(av);	/* array only; s/strings are not ours */
+					/* av is gone: drop the pointers into it so
+					 * nothing can follow them later. */
+					inv.remote_cmdv = (char **)NULL;
+					inv.cmd_argc = 0;
 				}
 			}
 		}
@@ -675,7 +713,8 @@ main(int argc, char **argv)
 #endif /* HAVE_WRITE_HISTORY */
 		free(histfile);
 #else
-		printf("readline not availble\n");
+		print_error("interactive mode needs readline, "
+		    "which was not available at build time\n");
 #endif /* HAVE_READLINE */
 	} else {
 		rc = execute_command(&inv, 0, inv.timeout,

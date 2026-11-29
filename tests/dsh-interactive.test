@@ -16,7 +16,7 @@ HOME="$H"; export HOME
 # from stdin.  A build without readline prints a notice instead; skip there.
 probe=$(printf 'exit\n' | "$DSH" -w 127.0.0.1 2>&1 || true)
 case "$probe" in
-	*"readline not av"*)
+	*"needs readline"*)
 		echo "dsh built without readline; skipping"
 		exit 77
 		;;
@@ -91,5 +91,45 @@ grep -qx 'noeol-line' "$H/.dsh_history" || {
 grep -qx '!echo appended-after' "$H/.dsh_history" || {
 	echo "appended command not kept on its own line"; cat "$H/.dsh_history"; exit 1
 }
+
+# A remote command typed at the prompt must be APPENDED to the remote argv,
+# not written over the last template slot.  Regression: the old loop did
+# remote_argv[remote_argc-1] = cmd, and in interactive mode that slot is the
+# NULL hostname slot, so the command landed in the host position (ssh then saw
+# it as the host: "could not resolve hostname <cmd>") and never reached a
+# shell.  Drive a remote stand-in that records the host it was handed and runs
+# the command the way ssh/rsh do (drop the host, pass the rest to a shell),
+# then confirm BOTH that the host survived and that the command ran on it.
+REMOTE="$H/rcmd"
+cat > "$REMOTE" <<'EOF'
+#!/bin/sh
+# $1 is the target host; the rest is the command, as ssh/rsh receive it.
+printf '%s\n' "$1" >> "$DSH_TEST_HOSTLOG"
+shift
+exec sh -c "$*"
+EOF
+chmod +x "$REMOTE"
+DSH_TEST_HOSTLOG="$H/hosts"; export DSH_TEST_HOSTLOG
+: > "$DSH_TEST_HOSTLOG"
+
+out=$(printf 'echo yadsh-marker\nexit\n' | \
+	RCMD_PGM=secrshell DSH_REMOTE_CMD="$REMOTE" "$DSH" -w 127.0.0.2 2>&1 || true)
+
+# The command ran on the host: dsh tags the output line with the host name
+# (the host field is padded, so the colon is not flush against it).
+printf '%s\n' "$out" | grep -q '127\.0\.0\.2 *: yadsh-marker$' || {
+	echo "typed command did not run on the host (host slot clobbered?)"
+	printf '%s\n' "$out"; exit 1
+}
+# The remote was handed the real host as its first argument.
+grep -qx '127.0.0.2' "$DSH_TEST_HOSTLOG" || {
+	echo "remote did not receive the host as its first argument"
+	echo "hostlog:"; cat "$DSH_TEST_HOSTLOG"; exit 1
+}
+# And the command text must never have leaked into the host position.
+if grep -q 'yadsh-marker' "$DSH_TEST_HOSTLOG"; then
+	echo "command text leaked into the host argument"
+	cat "$DSH_TEST_HOSTLOG"; exit 1
+fi
 
 echo "dsh-interactive: OK"
