@@ -45,4 +45,16 @@ if [ "$rc" -ne 3 ]; then
 	echo "exit code: expected 3 (one per failed host), got $rc"; exit 1
 fi
 
+# Option parsing stops at the first non-option, so flags belonging to the
+# remote command are passed through, not parsed as dsh options.  Here -c is a
+# real dsh option (continue); it must still reach the remote `sh` as sh's -c.
+# Without the leading '+' in the optstring, getopt permutes and would steal -c,
+# leaving `sh 'echo HI'` (which sh runs as a filename and fails).
+out=$(run_dsh sh -c 'echo HI' 2>&1)
+h=$(printf '%s\n' "$out" | grep -c ': HI$')
+if [ "$h" -ne 3 ]; then
+	echo "remote command flags not passed through (got $h 'HI' lines)"
+	printf '%s\n' "$out"; exit 1
+fi
+
 echo "dsh: OK"

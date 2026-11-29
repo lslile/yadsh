@@ -155,7 +155,14 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	if ((fanout = getenv("FANOUT")) != NULL && atoi(fanout) > 0)
 		inv->fanout = atoi(fanout);
 
-	while ((ch = getopt(argc, argv, "qhivct:dDl:w:f:o:")) != -1)
+	/*
+	 * Leading '+': stop option parsing at the first non-option argument, so
+	 * flags belonging to the remote command (e.g. the -ef in
+	 * `dsh ps -ef "|" grep root` from the PSSP man page) are passed through
+	 * rather than parsed as dsh options.  Without it, getopt permutes argv
+	 * and would reject the remote command's flags.
+	 */
+	while ((ch = getopt(argc, argv, "+qhivct:dDl:w:f:o:")) != -1)
 	{
 		switch(ch)
 		{
