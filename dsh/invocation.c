@@ -87,4 +87,14 @@ invocation_free(struct invocation *inv)
 		free(inv->collective_arg);
 		inv->collective_arg = (char *)NULL;
 	}
+	if (inv->output_path)
+	{
+		free(inv->output_path);
+		inv->output_path = (char *)NULL;
+	}
+	if (inv->log_path)
+	{
+		free(inv->log_path);
+		inv->log_path = (char *)NULL;
+	}
 }

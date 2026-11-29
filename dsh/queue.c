@@ -132,6 +132,10 @@ queue_delete(struct process *ptr)
 		close(ptr->pstdout);
 	if (ptr->pstderr >= 0)
 		close(ptr->pstderr);
+	if (ptr->out_fp != (FILE *)NULL)
+		fclose(ptr->out_fp);
+	if (ptr->err_fp != (FILE *)NULL)
+		fclose(ptr->err_fp);
 	if (ptr->argv)
 	{
 		free(ptr->argv);
@@ -219,10 +223,10 @@ queue_run(const struct invocation *inv, int quiet, int signo)
 		{
 			if (!quiet)
 			{
-				proc_output(stdout, ptr, &ptr->outbuffer, &ptr->outcount, 1);
+				proc_output(stdout, ptr, &ptr->outbuffer, &ptr->outcount, 1, inv);
 				/* flush == 2: final flush, so the exit-status line is
 				 * emitted here exactly once (see proc_output). */
-				proc_output(stderr, ptr, &ptr->errbuffer, &ptr->errcount, 2);
+				proc_output(stderr, ptr, &ptr->errbuffer, &ptr->errcount, 2, inv);
 			} else {
 				if (ptr->outcount)
 					free(ptr->outbuffer);
@@ -230,6 +234,8 @@ queue_run(const struct invocation *inv, int quiet, int signo)
 					free(ptr->errbuffer);
 				ptr->outcount = ptr->errcount = 0;
 			}
+			if (!quiet && inv->monitor)
+				printf("dsh> %s: completed\n", ptr->name);
 			queue_delete(ptr);
 		}
 		ptr = next;
@@ -254,7 +260,7 @@ queue_run(const struct invocation *inv, int quiet, int signo)
 		{
 			debug_msg("proc %d: stdin ready\n", ptr->pid);
 			if (!quiet)
-				proc_output(stdout, ptr, &ptr->outbuffer, &ptr->outcount, 1);
+				proc_output(stdout, ptr, &ptr->outbuffer, &ptr->outcount, 1, inv);
 			close(ptr->pstdin);
 			ptr->pstdin = -1;
 		}
@@ -270,7 +276,7 @@ queue_run(const struct invocation *inv, int quiet, int signo)
 				ptr->pstdout = -1;
 			} 
 			if (!quiet && !inv->collate)
-				proc_output(stdout, ptr, &ptr->outbuffer, &ptr->outcount, 0);
+				proc_output(stdout, ptr, &ptr->outbuffer, &ptr->outcount, 0, inv);
 			if (ptr->watchdog)
 			{
 				debug_msg("queue_run() watchdog reset %d\n", ptr->pid);
@@ -279,7 +285,7 @@ queue_run(const struct invocation *inv, int quiet, int signo)
 			}
 		} else {
 			if (!quiet && !inv->collate && ptr->pstdout >= 0 && ptr->outcount)
-				proc_output(stdout, ptr, &ptr->outbuffer, &ptr->outcount, 1);
+				proc_output(stdout, ptr, &ptr->outbuffer, &ptr->outcount, 1, inv);
 		}
 
 		if (ptr->pstderr >= 0 && FD_ISSET(ptr->pstderr, &read_fds))
@@ -293,7 +299,7 @@ queue_run(const struct invocation *inv, int quiet, int signo)
 				ptr->pstderr = -1;
 			}
 			if (!quiet && !inv->collate)
-				proc_output(stderr, ptr, &ptr->errbuffer, &ptr->errcount, 0);
+				proc_output(stderr, ptr, &ptr->errbuffer, &ptr->errcount, 0, inv);
 			if (ptr->watchdog)
 			{
 				debug_msg("queue_run() watchdog reset %d\n", ptr->pid);
@@ -302,7 +308,7 @@ queue_run(const struct invocation *inv, int quiet, int signo)
 
 		} else {
 			if (!quiet && !inv->collate && ptr->pstderr >=0 && ptr->errcount)
-				proc_output(stderr, ptr, &ptr->errbuffer, &ptr->errcount, 1);
+				proc_output(stderr, ptr, &ptr->errbuffer, &ptr->errcount, 1, inv);
 		}
 		ptr = ptr->next;
 	}

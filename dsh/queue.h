@@ -47,6 +47,8 @@ typedef struct process
 	char		*name,
 			*outbuffer,
 			*errbuffer;
+	FILE		*out_fp,		/* -F: <dir>/<name>.output (lazy) */
+			*err_fp;		/* -F: <dir>/<name>.error  (lazy) */
 	struct process	*prev,
 			*next;
 	char		**argv;

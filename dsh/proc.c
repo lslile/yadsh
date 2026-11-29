@@ -85,8 +85,70 @@ proc_reap(struct process *queue)
 	return rc;
 }
 
+/* --log destination, shared across targets for one dsh run (set by dsh.c). */
+static FILE	*proc_log = (FILE *)NULL;
+
+void
+proc_set_log(FILE *fp)
+{
+	proc_log = fp;
+}
+
+/*
+ * Emit one output line for a target: to the console unless -Q (silent), to the
+ * --log file (tagged with the target name), and, under -F, appended raw to the
+ * per-target file (<output_path>/<target>.output or .error), opened lazily.
+ */
+static void
+emit_line(FILE *file, struct process *proc, const char *line,
+    const struct invocation *inv)
+{
+	if (!inv->silent)
+		print_host(file, "%-16s: %s\n", proc->name, line);
+	if (proc_log != (FILE *)NULL)
+		fprintf(proc_log, "%-16s: %s\n", proc->name, line);
+	if (inv->output_path != (char *)NULL)
+	{
+		FILE	**slot = (file == stderr) ? &proc->err_fp : &proc->out_fp;
+
+		if (*slot == (FILE *)NULL)
+		{
+			const char	*ext = (file == stderr) ? "error" : "output";
+			size_t		 n = strlen(inv->output_path) + 1
+					 + strlen(proc->name) + 1 + strlen(ext) + 1;
+			char		*path = (char *)malloc(n);
+
+			if (path != (char *)NULL)
+			{
+				snprintf(path, n, "%s/%s.%s",
+				    inv->output_path, proc->name, ext);
+				if ((*slot = fopen(path, "a")) == (FILE *)NULL)
+					print_error("cannot open %s: %s\n",
+					    path, strerror(errno));
+				free(path);
+			}
+		}
+		if (*slot != (FILE *)NULL)
+			fprintf(*slot, "%s\n", line);
+	}
+}
+
+/* Emit one per-target status line (exit code / killed): console unless silent,
+ * plus the --log file.  Not copied to the -F per-target files, which hold only
+ * the command's own output. */
+static void
+emit_status(FILE *file, struct process *proc, const struct invocation *inv,
+    const char *msg)
+{
+	if (!inv->silent)
+		print_host(file, "%-16s: %s\n", proc->name, msg);
+	if (proc_log != (FILE *)NULL)
+		fprintf(proc_log, "%-16s: %s\n", proc->name, msg);
+}
+
 int
-proc_output(FILE *file, struct process *proc, char **buffer, int *length, int flush)
+proc_output(FILE *file, struct process *proc, char **buffer, int *length,
+    int flush, const struct invocation *inv)
 {
 	char	*tmp = (char *)NULL,
 		*out = (char *)NULL;
@@ -110,11 +172,11 @@ proc_output(FILE *file, struct process *proc, char **buffer, int *length, int fl
 				*sep++ = '\0';
 				count = sep - out;
 				if (strlen(tmp) != 1 || *tmp != '\r')
-					print_host(file, "%-16s: %s\n", proc->name, tmp);
+					emit_line(file, proc, tmp, inv);
 			} else {
 				if (flush && count < *length)
 				{
-					print_host(file, "%-16s: %s\n", proc->name, tmp);
+					emit_line(file, proc, tmp, inv);
 					count += strlen(tmp);
 				}
 				*length -= count;
@@ -139,16 +201,28 @@ proc_output(FILE *file, struct process *proc, char **buffer, int *length, int fl
 	 */
 	if (flush >= 2 && file == stderr && (proc->status || proc->show_rc))
 	{
+		char	msg[32];
+
 		if (proc->watchdog == -1)
-			print_host(file, "%-16s: killed by watchdog timer\n", proc->name);
+			emit_status(file, proc, inv, "killed by watchdog timer");
 		if (WIFEXITED(proc->status))
-			print_host(file, "%-16s: exit %d\n", proc->name, WEXITSTATUS(proc->status));
+		{
+			snprintf(msg, sizeof(msg), "exit %d",
+			    WEXITSTATUS(proc->status));
+			emit_status(file, proc, inv, msg);
+		}
 		if (WIFSIGNALED(proc->status))
-			print_host(file, "%-16s: killed (%d)\n", proc->name, WTERMSIG(proc->status));
+		{
+			snprintf(msg, sizeof(msg), "killed (%d)",
+			    WTERMSIG(proc->status));
+			emit_status(file, proc, inv, msg);
+		}
 		if (WIFSTOPPED(proc->status))
-			print_host(file, "%-16s: killed (%d)\n", proc->name, WSTOPSIG(proc->status));
-
-
+		{
+			snprintf(msg, sizeof(msg), "killed (%d)",
+			    WSTOPSIG(proc->status));
+			emit_status(file, proc, inv, msg);
+		}
 	}
 
 	free(out);

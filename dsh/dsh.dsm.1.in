@@ -44,6 +44,12 @@
 .Op Fl v
 .Op Fl z
 .Op Fl c
+.Op Fl Q
+.Op Fl F Ar output_dir
+.Op Fl Fl log Ar file
+.Op Fl m
+.Op Fl T
+.Op Fl L
 .Op Fl l Ar user
 .Op Fl o Dq Ar node_options
 .Op Fl r Ar node_remote_shell
@@ -142,6 +148,39 @@ non-zero exit on it.  By default, once a command fails on a target (which, with
 .Xr ssh 1 ,
 includes the remote command itself exiting non-zero, since ssh reports that as
 its own status) no further commands this session are sent to that target.
+.It Fl Q , Fl Fl silent
+Silent mode: do not write any target's standard output or standard error to
+the console.  Monitor
+.Pq Fl m
+messages are still shown, and
+.Pq Fl F
+output files and the
+.Pq Fl Fl log
+log are still written.
+.It Fl F Ar output_dir , Fl Fl output Ar output_dir
+Also copy each target's output into
+.Ar output_dir :
+standard output to output_dir/<target>.output and standard error to
+output_dir/<target>.error, appended across runs.  Console output is still
+shown unless
+.Fl Q
+is given.  Defaults to
+.Ev DSH_OUTPUT .
+.It Fl Fl log Ar file
+Append this run's output to
+.Ar file .
+Defaults to
+.Ev DSH_LOG .
+.It Fl m , Fl Fl monitor
+Print a
+.Ql dsh>
+status line to standard output as each target starts and completes.
+.It Fl T , Fl Fl trace
+Trace mode: print the resolved settings and the actual remote command run on
+each target to standard output.
+.It Fl L , Fl Fl no-locale
+Do not export the local locale (LANG, LC_ALL and the LC_* variables) to the
+targets.  By default these are exported to each target.
 .It Fl l Ar user
 Run the remote command as
 .Ar user
@@ -210,6 +249,12 @@ A
 to set on the target before running the command.  If unset or empty, no
 .Ev PATH
 is set.
+.It Ev DSH_OUTPUT
+Default output directory for per-target output copies.  Overridden by
+.Fl F .
+.It Ev DSH_LOG
+Default run-log file.  Overridden by
+.Fl Fl log .
 .It Ev DSH_DEBUG
 If set, emit debugging information.
 .El
@@ -224,12 +269,12 @@ implemented; they have no backend on a generic host.  The context selectors
 .Fl C
 and
 .Fl D
-are reserved for pluggable context modules, not yet available.  Several
-defined flags
-.Pq Fl Q , Fl F , Fl m , Fl T , Fl i , Fl L , --log
-and script copy
+are reserved for pluggable context modules, not yet available.  Interactive
+notify
+.Pq Fl i
+is deferred to the T4 engine rewrite, and script copy
 .Pq Fl e , Fl E
-are planned and are reported as not implemented rather than silently ignored.
+is planned; both are reported as not implemented rather than silently ignored.
 .Sh COPYRIGHT
 Copyright \(co 2004-2024 Larry Lile <lile@users.sourceforge.net>
 .br

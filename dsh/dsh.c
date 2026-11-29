@@ -269,6 +269,11 @@ execute_command(const struct invocation *inv, int quiet, int timeout,
 		printf("\n");
 	}
 
+	/* -T trace: show the resolved settings once before the fan-out. */
+	if (!quiet && inv->trace)
+		printf("dsh> trace: fanout=%d timeout=%d collate=%d hn_method=%s\n",
+		    inv->fanout, inv->timeout, inv->collate, inv->hn_method);
+
 	queue_max_slots(inv->fanout);
 	ptr = collective_get_next(NULL);
 	while (((ptr && !signaled) || queue_load()))
@@ -304,6 +309,17 @@ execute_command(const struct invocation *inv, int quiet, int timeout,
 				if (!strcmp(inv->hn_method, "reliable"))
 					name = ptr->reliable;
 				queue_insert(ptr, name, argc, argv, inv->show_rc);
+				if (!quiet && inv->monitor)
+					printf("dsh> %s: started\n", name);
+				if (!quiet && inv->trace)
+				{
+					int ti;
+					printf("dsh> %s: exec", name);
+					for (ti = 0; ti < argc; ti++)
+						printf(" %s",
+						    argv[ti] ? argv[ti] : name);
+					printf("\n");
+				}
 			} else {
 				debug_msg("%s not responding, dropped from collective\n",
 						ptr->name);
@@ -334,6 +350,7 @@ main(int argc, char **argv)
 {
 	struct invocation	 inv;
 	char			*wcoll = (char *)NULL;
+	FILE			*logfp = (FILE *)NULL;	/* --log destination */
 #if defined(HAVE_READLINE)
 	char			*prompt;		/* only the readline loop uses it */
 #endif
@@ -394,6 +411,16 @@ main(int argc, char **argv)
 	{
 		char	*ping[] = { "ping", "-w", "4", NULL, NULL };
 		execute_command(&inv, 1, 10, 4, ping);
+	}
+
+	/* --log: append this run's output to the log file. */
+	if (inv.log_path != NULL)
+	{
+		if ((logfp = fopen(inv.log_path, "a")) == NULL)
+			print_error("cannot open log %s: %s\n",
+			    inv.log_path, strerror(errno));
+		else
+			proc_set_log(logfp);
 	}
 
 	if (inv.cmd_argc == 0)
@@ -724,6 +751,14 @@ main(int argc, char **argv)
 	set_sig(SIGINT, SIG_DFL);
 	set_sig(SIGQUIT, SIG_DFL);
 	set_sig(SIGABRT, SIG_DFL);
+
+	/* --log: detach and close the run log. */
+	if (logfp != NULL)
+	{
+		proc_set_log((FILE *)NULL);
+		fclose(logfp);
+		logfp = NULL;
+	}
 
 	invocation_free(&inv);
 	free_collective();

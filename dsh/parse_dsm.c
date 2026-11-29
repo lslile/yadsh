@@ -37,14 +37,14 @@
  * (node list is -n not -w, timeout is -t, remote syntax is -S, transport is
  * -r/DSH_NODE_RSH), which is exactly why each dialect is its own binary.
  *
- * This implements the flags the current engine can honor: target selection
- * (-n, -N, -a, noderange, DSH_NODE_LIST), transport (-r, -o, -l), remote
- * syntax (-S), fanout (-f), timeout (-t), streaming (-s), verify (-v),
- * continue (-c), exit status (-z), -q (show config), -V, -h, and -X (ignore
- * DSH_* env vars).  -C is accepted but deferred to T15 (context modules).
- * Flags that need new engine support (-Q, -F, --log, -m, -T, -i, -L) and
- * remote-copy (-e/-E = T5) arrive in later slices; they are not silently
- * ignored here.
+ * This implements the DSM grammar: target selection (-n, -N, -a, noderange,
+ * DSH_NODE_LIST), transport (-r, -o, -l), remote syntax (-S), fanout (-f),
+ * timeout (-t), streaming (-s), verify (-v), continue (-c), exit status (-z),
+ * silent (-Q), per-target output files (-F), run log (--log), monitor (-m),
+ * trace (-T), locale export off (-L), -q (show config), -V, -h, and -X (ignore
+ * DSH_* env vars).  -C is accepted but deferred to T15 (context modules); -i
+ * (interactive notify) is deferred to T4 (needs the rewritten engine);
+ * remote-copy (-e/-E) is T5.  The deferred flags error rather than be ignored.
  */
 
 #include "includes.h"
@@ -69,6 +69,9 @@
 
 #define MAX_FANOUT(x)	((x - 3) / 3)
 #define DSM_TIMEOUT	0		/* DSM default: wait indefinitely */
+
+/* getopt_long val for --log, which has no short form (> any char value). */
+#define OPT_LOG		256
 #define NODERANGE_CAP	100000		/* guard against runaway [1-N] blowups */
 
 /*
@@ -169,6 +172,43 @@ sb_add(struct strbuf *sb, const char *name)
 	memcpy(sb->buf + sb->len, name, add);
 	sb->len += add;
 	sb->buf[sb->len] = '\0';
+}
+
+/*
+ * Single-quote a string for safe interpolation into a Bourne/csh setup word,
+ * so a locale (or any) value cannot inject shell code into the remote command.
+ * Each embedded ' becomes '\'' (close quote, escaped quote, reopen).  Returns a
+ * malloc'd string including the surrounding quotes; the caller frees it.
+ */
+static char *
+shell_squote(const char *s)
+{
+	size_t	 n = strlen(s) * 4 + 3;		/* each ' -> 4 chars, + '' + NUL */
+	char	*q, *p;
+	const char *c;
+
+	if ((q = (char *)malloc(n)) == NULL)
+	{
+		perror("malloc");
+		exit(1);
+	}
+	p = q;
+	*p++ = '\'';
+	for (c = s; *c != '\0'; c++)
+	{
+		if (*c == '\'')
+		{
+			*p++ = '\'';
+			*p++ = '\\';
+			*p++ = '\'';
+			*p++ = '\'';
+		}
+		else
+			*p++ = *c;
+	}
+	*p++ = '\'';
+	*p = '\0';
+	return q;
 }
 
 /*
@@ -450,6 +490,10 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	char		*Sflag = NULL;	/* -S csh|ksh */
 	char		*Cflag = NULL;	/* -C context (T15) */
 	int		 qflag = 0;	/* -q show config */
+	int		 iflag = 0;	/* -i notify (deferred to T4) */
+	char		*Fflag = NULL;	/* -F output dir */
+	char		*logflag = NULL;	/* --log file */
+	int		 Lflag = 0;	/* -L: do not export locale */
 
 	/* Resolved settings (env defaults, then flag overrides). */
 	char		*rsh, *node_opts, *dsh_path, *syntax;
@@ -477,12 +521,19 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		{ "node-rsh",     required_argument, NULL, 'r' },
 		{ "node-options", required_argument, NULL, 'o' },
 		{ "user",         required_argument, NULL, 'l' },
+		{ "silent",       no_argument,       NULL, 'Q' },
+		{ "output",       required_argument, NULL, 'F' },
+		{ "monitor",      no_argument,       NULL, 'm' },
+		{ "trace",        no_argument,       NULL, 'T' },
+		{ "notify",       no_argument,       NULL, 'i' },
+		{ "no-locale",    no_argument,       NULL, 'L' },
+		{ "log",          required_argument, NULL, OPT_LOG },
 		{ NULL,           0,                 NULL,  0  }
 	};
 #endif
 	/* Leading '+': stop at the first non-option so the remote command's own
 	 * flags (e.g. `dsh.dsm -n h1 ls -l') are not parsed as dsh options. */
-	static const char optstring[] = "+acC:f:hl:n:N:o:qr:sS:t:vVzX::";
+	static const char optstring[] = "+acC:F:f:hil:mn:N:o:qr:sS:t:TvVzLQX::";
 
 	while ((ch =
 #if defined(HAVE_GETOPT_LONG)
@@ -527,6 +578,29 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				break;
 			case 'z':
 				inv->show_rc = 1;
+				break;
+			case 'Q':
+				inv->silent = 1;
+				break;
+			case 'F':
+				free(Fflag);
+				Fflag = strdup(optarg);
+				break;
+			case 'm':
+				inv->monitor = 1;
+				break;
+			case 'T':
+				inv->trace = 1;
+				break;
+			case 'i':
+				iflag = 1;	/* deferred; errors below */
+				break;
+			case 'L':
+				Lflag = 1;
+				break;
+			case OPT_LOG:
+				free(logflag);
+				logflag = strdup(optarg);
 				break;
 			case 'l':
 				free(lflag);
@@ -584,6 +658,15 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		exit(1);
 	}
 
+	/* -i (interactive notify) depends on clean collective/watchdog handling,
+	 * which the T4 engine rewrite provides; deferred until then. */
+	if (iflag)
+	{
+		print_error("-i: interactive notify is not implemented yet "
+		    "(arrives with T4)\n");
+		exit(1);
+	}
+
 	/* DSH_DEBUG is itself a DSH_* variable, so honor -X: check it through
 	 * env_get() after option parsing rather than reading getenv() up front. */
 	if (env_get("DSH_DEBUG") != NULL)
@@ -600,6 +683,23 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	inv->timeout = (envp = env_get("DSH_TIMEOUT")) ? atoi(envp) : DSM_TIMEOUT;
 	if (tflag >= 0)
 		inv->timeout = tflag;
+
+	/* -F / DSH_OUTPUT: directory for per-target output copies.
+	 * --log / DSH_LOG: run log file.  Flag wins over env (env honors -X). */
+	if (Fflag != NULL)
+	{
+		inv->output_path = Fflag;	/* transfer ownership */
+		Fflag = NULL;
+	}
+	else if ((envp = env_get("DSH_OUTPUT")) != NULL)
+		inv->output_path = strdup(envp);
+	if (logflag != NULL)
+	{
+		inv->log_path = logflag;	/* transfer ownership */
+		logflag = NULL;
+	}
+	else if ((envp = env_get("DSH_LOG")) != NULL)
+		inv->log_path = strdup(envp);
 
 	syntax = (envp = env_get("DSH_SYNTAX")) ? envp : "ksh";
 	if (Sflag != NULL)
@@ -698,6 +798,69 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	}
 	push_remote_argv(inv, NULL);		/* per-member hostname slot */
 
+	/* Unless -L, export the local locale to each target (DSM exports locale
+	 * definitions by default).  These are not DSH_* variables, so -X does not
+	 * touch them: read with plain getenv().  Each becomes a setup word run
+	 * before the command on the remote shell. */
+	if (!Lflag)
+	{
+		static const char *const locale_vars[] = {
+			"LANG", "LANGUAGE", "LC_ALL", "LC_COLLATE", "LC_CTYPE",
+			"LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME",
+			"LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE",
+			"LC_MEASUREMENT", "LC_IDENTIFICATION", NULL
+		};
+		int	lv;
+
+		for (lv = 0; locale_vars[lv] != NULL; lv++)
+		{
+			const char	*val = getenv(locale_vars[lv]);
+			char		*tmp, *qval;
+			size_t		 n;
+
+			/* Export only variables actually set locally.  A set but
+			 * empty value is still exported (as VAR='') so it overrides
+			 * a non-empty value the remote shell would otherwise keep;
+			 * only a truly unset (NULL) variable is skipped. */
+			if (val == NULL)
+				continue;
+			/* A newline cannot be single-quoted for csh; a locale
+			 * value never legitimately contains one, so skip it
+			 * rather than emit an unterminated quote. */
+			if (strpbrk(val, "\r\n") != NULL)
+				continue;
+			qval = shell_squote(val);	/* guard against injection */
+			if (csh)
+			{
+				n = strlen("setenv  ;") + strlen(locale_vars[lv])
+				    + strlen(qval) + 1;
+				if ((tmp = (char *)malloc(n)) == NULL)
+				{
+					perror("malloc");
+					exit(1);
+				}
+				snprintf(tmp, n, "setenv %s %s;",
+				    locale_vars[lv], qval);
+			}
+			else
+			{
+				n = strlen("=; export ;")
+				    + 2 * strlen(locale_vars[lv])
+				    + strlen(qval) + 1;
+				if ((tmp = (char *)malloc(n)) == NULL)
+				{
+					perror("malloc");
+					exit(1);
+				}
+				snprintf(tmp, n, "%s=%s; export %s;",
+				    locale_vars[lv], qval, locale_vars[lv]);
+			}
+			push_remote_argv(inv, tmp);
+			free(tmp);
+			free(qval);
+		}
+	}
+
 	if (dsh_path != NULL && *dsh_path != '\0')
 	{
 		char	*tmp;
@@ -750,6 +913,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	free(rflag);
 	free(Sflag);
 	free(Cflag);
+	free(Fflag);		/* NULL once transferred to inv->output_path */
+	free(logflag);		/* NULL once transferred to inv->log_path */
 	free(env_keep);
 	env_keep = NULL;
 }

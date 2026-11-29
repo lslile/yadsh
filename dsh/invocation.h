@@ -60,6 +60,15 @@ struct invocation
 	int	 timeout;	/* DSH_TIMEOUT: per-command watchdog seconds */
 	char	*hn_method;	/* HN_METHOD: "initial_hostname" or "reliable" */
 
+	/* DSM output/diagnostic controls (dsh.dsm). */
+	int	 silent;	/* -Q: suppress each target's stdout/stderr on the
+				 * console (-m monitor messages still print) */
+	char	*output_path;	/* -F / DSH_OUTPUT: dir to also copy each target's
+				 * output into (<dir>/<target>.output|.error) */
+	char	*log_path;	/* --log / DSH_LOG: append a run log to this file */
+	int	 monitor;	/* -m: print "dsh> ..." start/finish status lines */
+	int	 trace;		/* -T: print settings + the remote command per target */
+
 	/* The collective source, as named on the command line. */
 	char	*collective_arg;	/* -w value, "-" for stdin, NULL => $WCOLL */
 

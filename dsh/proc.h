@@ -31,10 +31,14 @@
 
 #include "queue.h" /* for struct proccess */
 
+struct invocation;
+
 pid_t proc_spawn(struct process *);
 int proc_read(int, char **, int *);
 int proc_reap(struct process *);
-int proc_output(FILE *, struct process *, char **, int *, int);
+int proc_output(FILE *, struct process *, char **, int *, int,
+    const struct invocation *);
+void proc_set_log(FILE *);	/* --log destination (NULL = none) */
 void proc_sig_child(int signo);
 
 #endif /* _proc_h */

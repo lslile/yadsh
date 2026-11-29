@@ -8,8 +8,14 @@ DSHBAK=${DSHBAK:-../dshbak/dshbak}
 FAKE=${FAKE_RCMD:-./fake-rcmd}
 
 # DSM transport is -r/DSH_NODE_RSH (not RCMD_PGM); DSH_PATH='' keeps the parser
-# from prepending a PATH-setup word so the fake rcmd execs the command directly.
+# from prepending a PATH-setup word, and clearing the locale variables keeps it
+# from prepending locale-export words, so the fake rcmd (which exec()s argv
+# directly, not through a shell) runs the command itself.  The locale export is
+# exercised separately below with a shell-faithful remote.
 export DSH_PATH=''
+unset LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY \
+      LC_NUMERIC LC_TIME LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE \
+      LC_MEASUREMENT LC_IDENTIFICATION 2>/dev/null || true
 run_dsh() {
 	"$DSH" -r "$FAKE" "$@"
 }
@@ -128,5 +134,65 @@ chmod +x "$helper"
 n=$(run_dsh -z -n 127.0.0.1 "$helper" 2>&1 | grep -c ': exit 0$')
 rm -f "$helper"
 [ "$n" -eq 1 ] || { echo "-z printed the exit status $n times (expected 1)"; exit 1; }
+
+# -F: copy each target's output to <dir>/<target>.output while still printing
+# to the console.  Appends across runs.
+OD="./dsm-out.$$"
+rm -rf "$OD"; mkdir "$OD"
+out=$(run_dsh -F "$OD" -n 127.0.0.1 echo hello)
+printf '%s\n' "$out" | grep -q '127\.0\.0\.1 *: hello' || {
+	echo "-F: console output missing"; printf '%s\n' "$out"; rm -rf "$OD"; exit 1; }
+grep -qx hello "$OD/127.0.0.1.output" || {
+	echo "-F: per-target output file not written"; rm -rf "$OD"; exit 1; }
+
+# -Q silences the console but -F files are still written (and appended).
+out=$(run_dsh -Q -F "$OD" -n 127.0.0.1 echo quiet)
+[ -z "$out" ] || { echo "-Q did not silence the console"; printf '%s\n' "$out"; rm -rf "$OD"; exit 1; }
+grep -qx quiet "$OD/127.0.0.1.output" || {
+	echo "-Q -F: file not written while silent"; rm -rf "$OD"; exit 1; }
+grep -qx hello "$OD/127.0.0.1.output" || {
+	echo "-F: did not append (first run lost)"; rm -rf "$OD"; exit 1; }
+rm -rf "$OD"
+
+# --log appends the tagged output to a log file across runs.
+LOG="./dsm-log.$$"
+rm -f "$LOG"
+run_dsh --log "$LOG" -n 127.0.0.1 echo first >/dev/null
+run_dsh --log "$LOG" -n 127.0.0.2 echo second >/dev/null
+grep -q '127\.0\.0\.1 *: first' "$LOG" || { echo "--log missing first run"; rm -f "$LOG"; exit 1; }
+grep -q '127\.0\.0\.2 *: second' "$LOG" || { echo "--log did not append second run"; rm -f "$LOG"; exit 1; }
+rm -f "$LOG"
+
+# -m monitor: dsh> start/finish status lines on stdout.
+mout=$(run_dsh -m -n 127.0.0.1 echo ok 2>&1)
+printf '%s\n' "$mout" | grep -q '^dsh> 127.0.0.1: started'   || { echo "-m: no start line";    printf '%s\n' "$mout"; exit 1; }
+printf '%s\n' "$mout" | grep -q '^dsh> 127.0.0.1: completed' || { echo "-m: no complete line"; printf '%s\n' "$mout"; exit 1; }
+
+# -T trace: settings line + the remote command per target.
+tout=$(run_dsh -T -n 127.0.0.1 echo ok 2>&1)
+printf '%s\n' "$tout" | grep -q '^dsh> trace:'          || { echo "-T: no settings line"; printf '%s\n' "$tout"; exit 1; }
+printf '%s\n' "$tout" | grep -q '^dsh> 127.0.0.1: exec' || { echo "-T: no exec line";     printf '%s\n' "$tout"; exit 1; }
+
+# -i (interactive notify) is recognized but deferred to T4: it must error
+# cleanly rather than run or be treated as an unknown option.
+"$DSH" -i -v -n 127.0.0.1 echo ok >/dev/null 2>&1 && {
+	echo "-i should error (deferred to T4), not run"; exit 1; }
+
+# -L / default locale export: DSM exports the local locale to each target by
+# default; -L omits it.  Needs a shell-faithful remote to run the setup words.
+SHR="./dsm-sh.$$"
+# Clear LANG first: a real remote does not inherit the client's locale, so only
+# dsh's export setup word (absent under -L) should set it on the target.
+printf '#!/bin/sh\nshift\nunset LANG\nexec sh -c "$*"\n' > "$SHR"
+chmod +x "$SHR"
+# printenv LANG exits non-zero when LANG is unset (the -L case), so guard the
+# command substitutions with || true to keep set -e from aborting the script.
+out=$(LANG=en_US.TESTLOC "$DSH" -r "$SHR" -n 127.0.0.1 printenv LANG 2>&1 || true)
+printf '%s\n' "$out" | grep -q 'en_US.TESTLOC' || {
+	echo "locale not exported to target by default"; printf '%s\n' "$out"; rm -f "$SHR"; exit 1; }
+out=$(LANG=en_US.TESTLOC "$DSH" -r "$SHR" -L -n 127.0.0.1 printenv LANG 2>&1 || true)
+printf '%s\n' "$out" | grep -q 'en_US.TESTLOC' && {
+	echo "-L did not suppress locale export"; printf '%s\n' "$out"; rm -f "$SHR"; exit 1; }
+rm -f "$SHR"
 
 echo "dsh-dsm: OK"

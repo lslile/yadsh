@@ -37,6 +37,7 @@ usage(char *program)
 	printf("Usage: %s [-h] [-V] [-q]\n", name);
 	printf("       %s [-n node_list] [-N nodegroups] [-a]\n", name);
 	printf("           [-f fanout] [-t timeout] [-s] [-v] [-z] [-c]\n");
+	printf("           [-Q] [-F output_dir] [--log file] [-m] [-T] [-L]\n");
 	printf("           [-l user] [-o \"node_options\"] [-r node_remote_shell]\n");
 	printf("           [-S csh|ksh] [-X [env_list]] [command]\n");
 
