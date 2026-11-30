@@ -129,9 +129,10 @@ Add every node in every group file found on
 Maximum number of remote shell processes to run concurrently.  A value of 1
 runs serially.  The default is 64, capped to what the open-file limit allows.
 .It Fl t Ar timeout
-Seconds to wait for output from a remote target.  If none arrives within the
-timeout, an error is reported for that target.  The default is to wait
-indefinitely.
+Overall deadline in seconds, measured from when the command starts on a target
+(not an inactivity timeout): a target still running when the deadline passes is
+killed and reported as timed out, even if it is still producing output.  The
+default is to wait indefinitely.
 .It Fl s
 Streaming mode: return output as it becomes available from each target rather
 than holding and ordering it per target.  Output is then unsorted.
@@ -298,7 +299,7 @@ $ dsh.dsm -N web,db rpm -q kernel | dshbak -c
 Target every group, or expand a bracket range:
 .Bd -literal -offset indent
 $ dsh.dsm -a df -h /
-$ dsh.dsm -n node[1-9] uptime
+$ dsh.dsm -n 'node[1-9]' uptime
 .Ed
 .Pp
 Give a slow run a 10-second timeout and prompt on a non-responding or

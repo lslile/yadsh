@@ -240,8 +240,10 @@ The default fanout (maximum number of hosts contacted in parallel).
 Overridden by
 .Fl f .
 .It Ev DSH_TIMEOUT
-Per-command timeout in seconds: a target that produces no output within the
-timeout is killed.  The default is 180.
+Overall per-command deadline in seconds, measured from when the command starts
+on a target (not an inactivity timeout): a target still running when the
+deadline passes is killed, even if it is still producing output.  The default
+is 180.
 .It Ev DSHPATH
 Specifies a
 .Ev PATH
