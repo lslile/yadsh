@@ -82,6 +82,17 @@ resolv_netgroup(char *name)
 	while (getnetgrent(&host, &user, &domain))
 	{
 		char **tmp;
+
+		/*
+		 * A netgroup triple is (host, user, domain) and any field
+		 * may be NULL (a wildcard) or empty.  We collect the host
+		 * only -- the user field is an access-control predicate, not
+		 * a hostname -- so skip any triple that carries no host.
+		 * strdup(NULL) would otherwise crash (SIGSEGV).
+		 */
+		if (host == NULL || *host == '\0')
+			continue;
+
 		tmp = (char **)malloc(sizeof(char *) * (i + 2));
 		if (netgroup)
 		{

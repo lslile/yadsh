@@ -42,6 +42,7 @@ Makefile.in
 # --- `make check' artifacts (automake test runner) ---
 /tests/*.log
 /tests/*.trs
+/tests/netgroup_null
 
 # --- dist tarballs ---
 /*.tar.gz

@@ -313,6 +313,20 @@ dnl (EL7+, the BSDs) provides it.
 AS_IF([test "x$ac_cv_func_pipe2" != xyes],
   [AC_MSG_ERROR([pipe2() is required: the threaded engine needs atomic close-on-exec pipe creation.])])
 
+dnl The netgroup null-host regression test (tests/netgroup_null.c) stubs the
+dnl libc netgroup calls and relies on their glibc prototypes (setnetgrent()
+dnl returns int) and on ELF executable symbol interposition.  On the BSDs
+dnl setnetgrent() returns void, so the stub will not compile there; build and
+dnl run that test on glibc only.  The resolv.c fix itself builds everywhere.
+AC_CACHE_CHECK([for glibc], [dsh_cv_glibc],
+  [AC_COMPILE_IFELSE(
+     [AC_LANG_PROGRAM([[#include <features.h>
+#ifndef __GLIBC__
+# error not glibc
+#endif]], [[]])],
+     [dsh_cv_glibc=yes], [dsh_cv_glibc=no])])
+AM_CONDITIONAL([NETGROUP_STUB_TEST], [test "x$dsh_cv_glibc" = xyes])
+
 AC_EXEEXT
 AC_CONFIG_FILES([Makefile dsh/Makefile dshbak/Makefile contrib/Makefile tests/Makefile dsh.spec])
 AC_OUTPUT

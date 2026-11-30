@@ -22,10 +22,29 @@ AM_TESTS_ENVIRONMENT = \
 	      DSH_NODE_LIST DSH_NODEGROUP_PATH DSH_NODE_RSH DSH_NODE_OPTS \
 	      DSH_FANOUT DSH_SYNTAX DSH_PATH;
 
+# netgroup_null is a compiled C regression test (dialect-neutral): it stubs the
+# libc netgroup calls and drives resolv_netgroup() with null-/empty-host
+# triples, guarding against the strdup(NULL) segfault.  resolv.c is compiled
+# straight into it (it pulls in only libc), with per-target CPPFLAGS so its
+# object stays separate from the dsh binary's.  It builds on glibc only
+# (NETGROUP_STUB_TEST): the stub matches glibc's setnetgrent() prototype and
+# needs ELF symbol interposition; the BSDs differ.  The resolv.c fix builds
+# everywhere regardless.
+if NETGROUP_STUB_TEST
+check_PROGRAMS = netgroup_null
+netgroup_null_SOURCES = netgroup_null.c $(top_srcdir)/dsh/resolv.c
+netgroup_null_CPPFLAGS = -I$(top_srcdir)/dsh -I$(top_builddir)
+# Instrument the test (and its copy of resolv.c) under --enable-asan/--enable-tsan,
+# matching the dsh binaries; SANITIZE_FLAGS is empty in a normal build.
+netgroup_null_CFLAGS = $(SANITIZE_FLAGS)
+netgroup_null_LDFLAGS = $(SANITIZE_FLAGS)
+dialect_TESTS += netgroup_null
+endif
+
 TESTS = dshbak.test $(dialect_TESTS)
 
 # Ship every dialect's test scripts in the tarball regardless of which dialect
 # was configured, so `make dist' from either build yields a tree that can
 # `make check' both.
 EXTRA_DIST = dshbak.test dsh.test dsh-interactive.test dsh-dsm.test \
-	     dsh-dsm-notify.test notify-pty.py fake-rcmd
+	     dsh-dsm-notify.test notify-pty.py fake-rcmd netgroup_null.c
