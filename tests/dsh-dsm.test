@@ -222,4 +222,20 @@ printf '%s\n' "$out" | grep -q 'inactive: stdin is not a terminal' || {
 printf '%s\n' "$out" | grep -q '127\.0\.0\.1 *: hi' || {
 	echo "-i non-tty: command did not run"; printf '%s\n' "$out"; exit 1; }
 
+# -o accumulates repeated values and splits on whitespace (each flag/parameter
+# its own remote-shell argument).  Repeated -o used to overwrite (last wins),
+# dropping the first and shoving the survivor into the host slot; now `-o '-o X'`
+# and `-o -o -o X` are equivalent.  A printer rcmd shows the exact argv (locale
+# and PATH words are suppressed by the setup above).
+pr="./argv-printer.$$"
+printf '#!/bin/sh\nprintf "[%%s]" "$@"; echo\n' > "$pr"
+chmod +x "$pr"
+out=$("$DSH" -r "$pr" -n 127.0.0.1 -o "-o" -o "LogLevel=ERROR" uptime 2>&1)
+printf '%s\n' "$out" | grep -q '\[-o\]\[LogLevel=ERROR\]\[127\.0\.0\.1\]\[uptime\]' || {
+	echo "-o repeated: wrong split/order"; printf '%s\n' "$out"; rm -f "$pr"; exit 1; }
+out=$("$DSH" -r "$pr" -n 127.0.0.1 -o "-o LogLevel=ERROR" uptime 2>&1)
+printf '%s\n' "$out" | grep -q '\[-o\]\[LogLevel=ERROR\]\[127\.0\.0\.1\]\[uptime\]' || {
+	echo "-o single: wrong split/order"; printf '%s\n' "$out"; rm -f "$pr"; exit 1; }
+rm -f "$pr"
+
 echo "dsh-dsm: OK"

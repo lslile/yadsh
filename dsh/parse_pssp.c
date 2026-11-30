@@ -218,8 +218,24 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				inv->fanout = atoi(optarg);
 				break;
 			case 'o':
-				oflag = strdup(optarg);
-				push_remote_argv(inv, oflag);
+				/* Accumulate repeated -o; split after parsing. */
+				if (oflag == (char *)NULL)
+					oflag = strdup(optarg);
+				else
+				{
+					size_t	n = strlen(oflag) + 1 +
+					    strlen(optarg) + 1;
+					char	*j = (char *)malloc(n);
+
+					if (j == (char *)NULL)
+					{
+						perror("malloc");
+						exit(1);
+					}
+					snprintf(j, n, "%s %s", oflag, optarg);
+					free(oflag);
+					oflag = j;
+				}
 				break;
 			case 'Y':
 				Yflag = strdup(optarg);
@@ -241,6 +257,26 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 
 	argc -= optind;
 	argv += optind;
+
+	/* -o: split the accumulated value on whitespace so each flag/parameter
+	 * reaches the remote shell as its own argument (dsh's long-standing
+	 * behavior; `-o '-o LogLevel=ERROR'` and `-o -o -o LogLevel=ERROR` are
+	 * equivalent).  A value with an embedded space in one token is not
+	 * supported, as ever.  Pushed before -l and the host slot. */
+	if (oflag != (char *)NULL)
+	{
+		char	*copy, *t, *save;
+
+		if ((copy = strdup(oflag)) == (char *)NULL)
+		{
+			perror("strdup");
+			exit(1);
+		}
+		for (t = strtok_r(copy, " \t", &save); t != (char *)NULL;
+		     t = strtok_r(NULL, " \t", &save))
+			push_remote_argv(inv, t);
+		free(copy);
+	}
 
 	if (lflag)
 	{

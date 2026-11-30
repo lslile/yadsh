@@ -57,4 +57,25 @@ if [ "$h" -ne 3 ]; then
 	printf '%s\n' "$out"; exit 1
 fi
 
+# -o accumulates repeated values and splits them on whitespace, so each flag or
+# parameter reaches the remote shell as its own argument.  `-o '-o X'` and
+# `-o -o -o X` are equivalent, and a single value with a space (`-o '-p 2222'`)
+# splits too.  A printer rcmd shows the exact argv the remote shell receives.
+pr="./argv-printer.$$"
+printf '#!/bin/sh\nprintf "[%%s]" "$@"; echo\n' > "$pr"
+chmod +x "$pr"
+# repeated -o
+out=$(RCMD_PGM=secrshell DSH_REMOTE_CMD="$pr" "$DSH" -w 127.0.0.1 -o "-o" -o "LogLevel=ERROR" uptime 2>&1)
+printf '%s\n' "$out" | grep -q '\[-o\]\[LogLevel=ERROR\]\[127\.0\.0\.1\]\[uptime\]' || {
+	echo "-o repeated: wrong split/order"; printf '%s\n' "$out"; rm -f "$pr"; exit 1; }
+# single quoted -o with the same content
+out=$(RCMD_PGM=secrshell DSH_REMOTE_CMD="$pr" "$DSH" -w 127.0.0.1 -o "-o LogLevel=ERROR" uptime 2>&1)
+printf '%s\n' "$out" | grep -q '\[-o\]\[LogLevel=ERROR\]\[127\.0\.0\.1\]\[uptime\]' || {
+	echo "-o single: wrong split/order"; printf '%s\n' "$out"; rm -f "$pr"; exit 1; }
+# a single -o value with an embedded space splits into two args
+out=$(RCMD_PGM=secrshell DSH_REMOTE_CMD="$pr" "$DSH" -w 127.0.0.1 -o "-p 2222" uptime 2>&1)
+printf '%s\n' "$out" | grep -q '\[-p\]\[2222\]\[127\.0\.0\.1\]\[uptime\]' || {
+	echo "-o space value: not split"; printf '%s\n' "$out"; rm -f "$pr"; exit 1; }
+rm -f "$pr"
+
 echo "dsh: OK"

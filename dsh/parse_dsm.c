@@ -608,8 +608,26 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				lflag = strdup(optarg);
 				break;
 			case 'o':
-				free(oflag);
-				oflag = strdup(optarg);
+				/* Accumulate repeated -o (last-wins used to drop
+				 * earlier ones); the combined value is split on
+				 * whitespace below. */
+				if (oflag == NULL)
+					oflag = strdup(optarg);
+				else
+				{
+					size_t	n = strlen(oflag) + 1 +
+					    strlen(optarg) + 1;
+					char	*j = (char *)malloc(n);
+
+					if (j == NULL)
+					{
+						perror("malloc");
+						exit(1);
+					}
+					snprintf(j, n, "%s %s", oflag, optarg);
+					free(oflag);
+					oflag = j;
+				}
 				break;
 			case 'r':
 				free(rflag);
