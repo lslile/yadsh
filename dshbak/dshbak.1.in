@@ -105,7 +105,6 @@ $ dsh -w grainger,peacock -- uname -s | dshbak -x
 grainger: Linux
 peacock: Linux
 .Ed
-.Sh DIAGNOSTICS
 .Sh COMPATIBILITY
 .Nm Dshbak
 is compatible with the IBM PSSP
@@ -117,12 +116,7 @@ option matches the later IBM DSM
 command.
 .Sh AUTHORS
 .Nm Dshbak
-first appeard in IBM's Parallel System Support Package for AIX.
-.Sh BUGS
-.Bl -item -width Ds
-.It
-This man page is very incomplete.
-.El
+first appeared in IBM's Parallel System Support Package for AIX.
 .Sh COPYRIGHT
 Copyright \(co 2004-2024 Larry Lile <lile@users.sourceforge.net>
 .br

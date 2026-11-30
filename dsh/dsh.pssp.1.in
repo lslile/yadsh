@@ -207,8 +207,9 @@ If
 .Fl w Fl
 is specified, the working collective will be read one line at a time
 from stdin.  Host names or netgroups should be specified one per line
-until finished.  When finished
+until finished.  When the list is complete, type
 .Sy <Ctrl-D>
+to end input.
 .It Fl f Ar fanout_value
 Specifies the number of hosts in the collective to execute the command
 in parallel.  The default value is 64.
@@ -220,8 +221,9 @@ quotes.  The
 parameter can be specified multiple time to build up the argument list
 as needed.
 .It Fl Y Ar domain
-Specify the NIS domain for netgroup lookups if it is not the default
-NIS domain.
+Intended to set the NIS domain for netgroup lookups when it differs from the
+default.  Currently accepted on the command line but not yet applied; netgroup
+lookups resolve through the system's default domain.
 .It Op Ar command
 The command to be executed on the hosts in the working collective.
 .El
@@ -233,6 +235,13 @@ can be altered using the following environment variables.
 .Bl -tag -width Ds
 .It Ev WCOLL
 Specifies a working collective file.
+.It Ev FANOUT
+The default fanout (maximum number of hosts contacted in parallel).
+Overridden by
+.Fl f .
+.It Ev DSH_TIMEOUT
+Per-command timeout in seconds: a target that produces no output within the
+timeout is killed.  The default is 180.
 .It Ev DSHPATH
 Specifies a
 .Ev PATH
@@ -281,7 +290,31 @@ A file containing host names or netgroup names, one per line, used to
 define a working collective.
 .El
 .Sh EXAMPLES
-.Sh DIAGNOSTICS
+Run a command on three hosts named on the command line:
+.Bd -literal -offset indent
+$ dsh -w host1,host2,host3 uptime
+.Ed
+.Pp
+Expand a netgroup and collate identical output with
+.Xr dshbak 1 :
+.Bd -literal -offset indent
+$ dsh -w @infra uname -srm | dshbak -c
+.Ed
+.Pp
+List the working collective and fanout without running a command:
+.Bd -literal -offset indent
+$ dsh -q -w @infra
+.Ed
+.Pp
+Run serially (fanout 1) against a collective read from a file:
+.Bd -literal -offset indent
+$ WCOLL=~/nodes dsh -f 1 ./patch.sh
+.Ed
+.Pp
+Use ssh rather than rsh as the remote command:
+.Bd -literal -offset indent
+$ RCMD_PGM=secrshell dsh -w host1,host2 hostname
+.Ed
 .Sh COMPATIBILITY
 .Nm Dsh
 follows the grammar of the IBM PSSP
@@ -297,15 +330,13 @@ and
 are not implemented as they are specific to the System Data Repository.
 .Sh AUTHORS
 .Nm Dsh
-first appeard in IBM's Parallel System Support Package for AIX.
+first appeared in IBM's Parallel System Support Package for AIX.
 .Sh BUGS
 .Bl -item -width Ds
 .It
 The names of the environment variables are inconsistent, but match the
 original implementation.  The additional environment variables not defined
 by IBM are named consistently.
-.It
-This man page is very incomplete.
 .El
 .Sh COPYRIGHT
 Copyright \(co 2004-2024 Larry Lile <lile@users.sourceforge.net>

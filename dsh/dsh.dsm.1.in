@@ -225,7 +225,7 @@ Ignore the
 .Ev DSH_*
 environment variables.  With an attached comma-separated
 .Ar env_list
-( Fl X Ns Ar list ),
+.Pq Fl X Ns Ar list ,
 only the named variables are kept; with no argument, all are ignored.
 .It Fl q
 Display the resolved configuration (remote shell, fanout, timeout, syntax,
@@ -281,23 +281,57 @@ Default run-log file.  Overridden by
 .It Ev DSH_DEBUG
 If set, emit debugging information.
 .El
+.Sh EXAMPLES
+Run a command on an explicit node list:
+.Bd -literal -offset indent
+$ dsh.dsm -n node1,node2,node3 uptime
+.Ed
+.Pp
+Resolve node groups from
+.Ev DSH_NODEGROUP_PATH
+and collate identical output with
+.Xr dshbak 1 :
+.Bd -literal -offset indent
+$ dsh.dsm -N web,db rpm -q kernel | dshbak -c
+.Ed
+.Pp
+Target every group, or expand a bracket range:
+.Bd -literal -offset indent
+$ dsh.dsm -a df -h /
+$ dsh.dsm -n node[1-9] uptime
+.Ed
+.Pp
+Give a slow run a 10-second timeout and prompt on a non-responding or
+timed-out node:
+.Bd -literal -offset indent
+$ dsh.dsm -t 10 -v -i -n n1,n2 ./slow.sh
+.Ed
+.Pp
+Read the target list from a file and use Bourne
+.Pq export
+syntax on the remote side:
+.Bd -literal -offset indent
+$ DSH_NODE_LIST=~/nodes dsh.dsm -S sh uname -a
+.Ed
 .Sh COMPATIBILITY
 .Nm
 follows the node-side grammar of the IBM AIX DSM
 .Nm dsh
 command.  Device targets
-.Pq Fl d , Fl D , Fl O , Fl A
+.Pq Fl d , Fl D Ns / Ns Fl Fl devicegroups , Fl O , Fl A
 and the IBM DSM/CSM/NIM reporting and monitoring infrastructure are not
-implemented; they have no backend on a generic host.  The context selectors
+implemented; they have no backend on a generic host, and are rejected as
+unknown options rather than silently accepted.
+.Pp
+The context selector
 .Fl C
-and
-.Fl D
-are reserved for pluggable context modules, not yet available.  Interactive
-notify
-.Pq Fl i
-is deferred to the T4 engine rewrite, and script copy
-.Pq Fl e , Fl E
-is planned; both are reported as not implemented rather than silently ignored.
+is reserved for pluggable context modules (planned): it is accepted but
+currently reports that contexts are not yet available.
+Local-script execution
+.Pq Fl e
+and environment-file export
+.Pq Fl E
+are likewise planned and not yet implemented.
 .Sh COPYRIGHT
 Copyright \(co 2004-2024 Larry Lile <lile@users.sourceforge.net>
 .br
