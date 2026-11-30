@@ -101,4 +101,19 @@ if DSH_TIMEOUT='   ' "$DSH" -w 127.0.0.1 -q >/dev/null 2>&1; then
 	echo "DSH_TIMEOUT='   ': expected a parse error"; exit 1
 fi
 
+# -f / FANOUT must be a positive integer; junk, a whitespace-only value, zero
+# and negatives are rejected rather than atoi()'d (0 would mean no workers).
+"$DSH" -f 8 -w 127.0.0.1 -q >/dev/null 2>&1 || { echo "-f 8: expected acceptance"; exit 1; }
+for v in abc 0 -1 '   '; do
+	if "$DSH" -f "$v" -w 127.0.0.1 -q >/dev/null 2>&1; then
+		echo "-f '$v': expected a parse error"; exit 1
+	fi
+done
+if FANOUT=abc "$DSH" -w 127.0.0.1 -q >/dev/null 2>&1; then
+	echo "FANOUT=abc: expected a parse error"; exit 1
+fi
+# -f overrides FANOUT, so a bad (and therefore unused) env value must not abort.
+FANOUT=bad "$DSH" -f 8 -w 127.0.0.1 -q >/dev/null 2>&1 || {
+	echo "-f over bad FANOUT: expected acceptance"; exit 1; }
+
 echo "dsh: OK"

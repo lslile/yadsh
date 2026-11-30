@@ -580,7 +580,13 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				inv->all = 1;
 				break;
 			case 'f':
-				fflag = atoi(optarg);
+				if (parse_nonneg_int(optarg, &fflag) != 0 ||
+				    fflag < 1)
+				{
+					print_error("-f %s: expected a positive "
+					    "integer (fanout)\n", optarg);
+					exit(1);
+				}
 				break;
 			case 't':
 				if (parse_nonneg_int(optarg, &tflag) != 0)
@@ -713,11 +719,21 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		set_debug(1);
 	debug_msg("DSH_DEBUG\n");
 
-	/* Environment defaults (honoring -X), then command-line overrides. */
-	inv->fanout = (envp = env_get("DSH_FANOUT")) ? atoi(envp) : 64;
+	/* -f overrides DSH_FANOUT; an unused (overridden) env value is not
+	 * validated.  Flag and env must both be a positive integer. */
 	if (fflag >= 0)
 		inv->fanout = fflag;
-	if (inv->fanout <= 0)
+	else if ((envp = env_get("DSH_FANOUT")) != NULL)
+	{
+		if (parse_nonneg_int(envp, &inv->fanout) != 0 ||
+		    inv->fanout < 1)
+		{
+			print_error("DSH_FANOUT=%s: expected a positive "
+			    "integer\n", envp);
+			exit(1);
+		}
+	}
+	else
 		inv->fanout = 64;
 
 	/* -t overrides DSH_TIMEOUT, so when -t is given the environment value is

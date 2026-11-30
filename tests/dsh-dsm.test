@@ -299,4 +299,24 @@ tval=$(DSH_TIMEOUT=bad "$DSH" -t 10 -q 2>/dev/null | sed -n 's/.*timeout[^:]*: *
 sval=$(DSH_SYNTAX=bad "$DSH" -S sh -q 2>/dev/null | sed -n 's/.*remote syntax[^:]*: *//p')
 [ "$sval" = "sh" ] || { echo "-S over bad DSH_SYNTAX: got '$sval'"; exit 1; }
 
+# -f / DSH_FANOUT must be a positive integer; junk, whitespace-only, zero and
+# negatives are rejected rather than atoi()'d (0 would mean no workers).
+fval=$("$DSH" -f 8 -q 2>/dev/null | sed -n 's/.*fanout[^:]*: *//p')
+[ "$fval" = "8" ] || { echo "-f 8: got '$fval'"; exit 1; }
+for v in abc 0 -1 '   '; do
+	if "$DSH" -f "$v" -q >/dev/null 2>&1; then
+		echo "-f '$v': expected a parse error"; exit 1
+	fi
+done
+if DSH_FANOUT=abc "$DSH" -q >/dev/null 2>&1; then
+	echo "DSH_FANOUT=abc: expected a parse error"; exit 1
+fi
+# -f overrides DSH_FANOUT, so a bad (unused) env value must not abort the run.
+fval=$(DSH_FANOUT=bad "$DSH" -f 8 -q 2>/dev/null | sed -n 's/.*fanout[^:]*: *//p')
+[ "$fval" = "8" ] || { echo "-f over bad DSH_FANOUT: got '$fval'"; exit 1; }
+# -X filters DSH_FANOUT entirely, so even a junk value is ignored (not an
+# error) and the default 64 stands.
+fval=$(DSH_FANOUT=bad "$DSH" -X -q 2>/dev/null | sed -n 's/.*fanout[^:]*: *//p')
+[ "$fval" = "64" ] || { echo "-X junk DSH_FANOUT: got '$fval'"; exit 1; }
+
 echo "dsh-dsm: OK"

@@ -74,6 +74,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	unsigned int	 tflag = 1,	/* -t: 1 = csh syntax, 0 = sh syntax */
 			 dflag = 0,	/* -d: remote -f */
 			 Dflag = 0;	/* -D: remote -F */
+	int		 fflag = -1;	/* -f fanout (>=1 when given, -1 = unset) */
 	char		*lflag = (char *)NULL,	/* -l login name */
 			*oflag = (char *)NULL,	/* -o remote flags */
 			*wflag = (char *)NULL,	/* -w collective spec */
@@ -159,9 +160,6 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	}
 #endif /* defined(RLIMIT_NPROC) */
 
-	if ((fanout = getenv("FANOUT")) != NULL && atoi(fanout) > 0)
-		inv->fanout = atoi(fanout);
-
 	/*
 	 * Leading '+': stop option parsing at the first non-option argument, so
 	 * flags belonging to the remote command (e.g. the -ef in
@@ -223,7 +221,13 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				wflag = strdup(optarg);
 				break;
 			case 'f':
-				inv->fanout = atoi(optarg);
+				if (parse_nonneg_int(optarg, &fflag) != 0 ||
+				    fflag < 1)
+				{
+					print_error("-f %s: expected a positive "
+					    "integer (fanout)\n", optarg);
+					exit(1);
+				}
 				break;
 			case 'o':
 				/* Accumulate repeated -o; split after parsing. */
@@ -253,6 +257,23 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				exit(!usage(argv[0]));
 				break;
 		}
+	}
+
+	/* -f overrides FANOUT; an unused (overridden) env value is not validated.
+	 * Flag and env must both be a positive integer.  Default (64) stands when
+	 * neither is given. */
+	if (fflag >= 0)
+		inv->fanout = fflag;
+	else if ((fanout = getenv("FANOUT")) != NULL)
+	{
+		int	fv;
+		if (parse_nonneg_int(fanout, &fv) != 0 || fv < 1)
+		{
+			print_error("FANOUT=%s: expected a positive integer\n",
+			    fanout);
+			exit(1);
+		}
+		inv->fanout = fv;
 	}
 
 	/* Cap fanout to what RLIMIT_NOFILE can support (3 pipe fds per child). */
