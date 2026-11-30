@@ -1,0 +1,87 @@
+# GitLab CI - deep lane: live @build integration test.
+#
+# Purpose: exercise dsh.pssp + dshbak over real ssh against the @build
+# netgroup, which the GitHub broad lane (build + make check across distros)
+# has no network path to.  This lane is the live integration test, not a
+# duplicate build matrix.
+#
+# Design (verified in a container 2026-11-30):
+#   * Runs in a stock, UNPRIVILEGED EL8 container.  yp-tools is present on
+#     EL8; EL9/10 dropped it, so the image stays EL8.
+#   * No NIS join: the netgroup is resolved with a direct
+#     `ypcat -h <server> -d <domain>` query (ci/expand-netgroup.py), which
+#     needs no ypbind, no setdomainname (blocked without CAP_SYS_ADMIN) and
+#     no binding file.  dsh itself does not resolve NIS here; its own
+#     netgroup / -Y resolution is covered by separate tests.
+#   * ssh identity is the dsh-ci key, injected from the Protected File
+#     variable DSH_CI_SSH_KEY; dsh logs in as $DSH_CI_USER with -l.
+#   * dsh.pssp needs -t sh: its default syntax is csh, which emits
+#     `setenv PATH` and breaks on the remote bash login shells.
+#
+# Required CI/CD variables (Settings -> CI/CD -> Variables):
+#   DSH_CI_SSH_KEY  File, Protected  - dsh-ci private key            [set]
+#   DSH_CI_USER     var,  Protected  - remote login user (dsh-ci)
+#   NIS_DOMAIN      var              - e.g. unistd.com
+#   NIS_SERVER      var              - e.g. nis.unistd.com
+#   NIS_NETGROUP    var              - e.g. build  (default below)
+#
+# Runner: any docker executor, selected by the `docker` tag (the `image:` below
+# needs one).  The container is rockylinux:8 regardless of host distro, so it
+# can run on any of the project's docker runners.  The runner's egress must be
+# in the dsh-ci key's from="10.0.0.0/17" range.  DSH_CI_SSH_KEY is Protected, so
+# the job must run on a protected ref (the default branch).
+
+stages:
+  - integration
+
+integration:
+  stage: integration
+  image: rockylinux:8
+  tags:
+    - docker
+  rules:
+    # The Protected DSH_CI_SSH_KEY / DSH_CI_USER variables are only exposed on
+    # protected refs, so restrict every trigger to one: on-demand (web "Run
+    # pipeline") and scheduled runs must target a protected ref, and the
+    # default branch (protected by default) is the normal path.
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_REF_PROTECTED == "true"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  variables:
+    NIS_NETGROUP: "build"
+    MIN_OK: "5"          # fail unless at least this many hosts report uptime
+    GIT_DEPTH: "0"       # full history so git-version-gen can describe a tag
+  before_script:
+    - dnf -y -q install gcc make autoconf automake git yp-tools openssh-clients python3
+    # Short build-host names (e.g. rh9-build-2) need the site search domain.
+    - grep -q 'kvm.unistd.com' /etc/resolv.conf || echo 'search kvm.unistd.com' >> /etc/resolv.conf
+  script:
+    # --- build dsh.pssp + dshbak (default dialect = pssp) ---
+    # autoreconf -fi, as the GitHub lane does: autogen.sh is not +x in the repo.
+    - autoreconf -fi
+    - ./configure
+    - make
+    - export PATH="$PWD/dsh:$PWD/dshbak:$PATH"
+    # --- ssh identity for dsh-ci ---
+    - install -d -m700 ~/.ssh
+    - install -m600 "$DSH_CI_SSH_KEY" ~/.ssh/id_dshci
+    # --- resolve @build with a direct, no-join NIS query ---
+    - HOSTS="$(python3 ci/expand-netgroup.py --domain "$NIS_DOMAIN" --server "$NIS_SERVER" "$NIS_NETGROUP")"
+    - echo "Resolved $NIS_NETGROUP -> $HOSTS"
+    # --- live fan-out: dsh.pssp over ssh as dsh-ci, grouped by dshbak ---
+    - |
+      # dsh.pssp exits nonzero when any target fails (dead test boxes,
+      # unreachable hosts).  GitLab Runner runs the job with pipefail, so
+      # capture dsh's stdout and status directly rather than through a pipe,
+      # then apply the MIN_OK threshold instead of trusting dsh's exit code.
+      set +e
+      RCMD_PGM=secrshell DSH_TIMEOUT=30 dsh.pssp -t sh -l "$DSH_CI_USER" \
+        -o "-i $HOME/.ssh/id_dshci -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts -o BatchMode=yes -o ConnectTimeout=10" \
+        -w "$HOSTS" uptime > /tmp/dsh.out
+      dsh_rc=$?
+      set -e
+      echo "dsh.pssp exit=$dsh_rc (per-host failures are tolerated; see threshold)"
+      dshbak -c < /tmp/dsh.out || true   # grouping is cosmetic, never fails the job
+      OK="$(grep -c 'load average' /tmp/dsh.out || true)"
+      echo "hosts reporting uptime: $OK (need >= $MIN_OK)"
+      test "$OK" -ge "$MIN_OK"

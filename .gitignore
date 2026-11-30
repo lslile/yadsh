@@ -56,3 +56,7 @@ Makefile.in
 
 # --- generated version stamp ---
 /.tarball-version
+
+# Python bytecode (ci/ helpers)
+__pycache__/
+*.pyc
