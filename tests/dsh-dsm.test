@@ -209,4 +209,17 @@ printf '%s\n' "$out" | grep -q 'en_US.TESTLOC' && {
 	echo "-L did not suppress locale export"; printf '%s\n' "$out"; rm -f "$SHR"; exit 1; }
 rm -f "$SHR"
 
+# -i (notify) requires -v and/or -t: on its own it is an error.
+if run_dsh -n 127.0.0.1 -i echo hi </dev/null >/dev/null 2>&1; then
+	echo "-i without -v/-t: expected an error"; exit 1
+fi
+# With a non-terminal stdin, -i cannot prompt: it notes that it is inactive and
+# falls back to the default (the loopback node pings fine, so the command still
+# runs).  The interactive prompting itself is covered by dsh-dsm-notify.test.
+out=$(run_dsh -n 127.0.0.1 -v -i echo hi </dev/null 2>&1)
+printf '%s\n' "$out" | grep -q 'inactive: stdin is not a terminal' || {
+	echo "-i non-tty: missing inactive note"; printf '%s\n' "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q '127\.0\.0\.1 *: hi' || {
+	echo "-i non-tty: command did not run"; printf '%s\n' "$out"; exit 1; }
+
 echo "dsh-dsm: OK"

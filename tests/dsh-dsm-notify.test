@@ -1,0 +1,19 @@
+#!/bin/sh
+# Interactive -i (DSM notify) timeout path, exercised under a pty by a small
+# Python helper.  Skips (automake exit 77) where python3 is unavailable, so the
+# build still passes on hosts without it; the non-interactive -i contract is
+# covered by dsh-dsm.test regardless.
+set -e
+
+: "${DSH:=../dsh/dsh.dsm}"
+: "${FAKE_RCMD:=./fake-rcmd}"
+export DSH FAKE_RCMD
+
+if ! command -v python3 >/dev/null 2>&1; then
+	echo "python3 not available; skipping interactive -i pty test"
+	exit 77
+fi
+
+# abs_srcdir is exported by the automake harness; fall back to this script's dir.
+dir=${abs_srcdir:-$(dirname "$0")}
+exec python3 -I "$dir/notify-pty.py"

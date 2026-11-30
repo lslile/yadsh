@@ -6,7 +6,7 @@
 # dshbak.test is dialect-neutral and always runs.
 if DIALECT_DSM
 dsh_binary = dsh.dsm
-dialect_TESTS = dsh-dsm.test
+dialect_TESTS = dsh-dsm.test dsh-dsm-notify.test
 else
 dsh_binary = dsh.pssp
 dialect_TESTS = dsh.test dsh-interactive.test
@@ -27,4 +27,5 @@ TESTS = dshbak.test $(dialect_TESTS)
 # Ship every dialect's test scripts in the tarball regardless of which dialect
 # was configured, so `make dist' from either build yields a tree that can
 # `make check' both.
-EXTRA_DIST = dshbak.test dsh.test dsh-interactive.test dsh-dsm.test fake-rcmd
+EXTRA_DIST = dshbak.test dsh.test dsh-interactive.test dsh-dsm.test \
+	     dsh-dsm-notify.test notify-pty.py fake-rcmd

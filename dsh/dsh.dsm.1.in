@@ -42,6 +42,7 @@
 .Op Fl t Ar timeout
 .Op Fl s
 .Op Fl v
+.Op Fl i
 .Op Fl z
 .Op Fl c
 .Op Fl Q
@@ -137,6 +138,22 @@ than holding and ordering it per target.  Output is then unsorted.
 .It Fl v
 Verify each target with a ping before running; a target that does not respond
 is dropped.
+.It Fl i , Fl Fl notify
+Interactive notify.  Instead of silently dropping a target that fails
+.Fl v
+verification or killing one that exceeds the
+.Fl t
+timeout,
+.Nm
+prompts on the terminal: for a non-responding target, whether to retry the
+verification or continue without it; for a timed-out target, how many more
+seconds to wait (0 gives up).  Requires
+.Fl v
+and/or
+.Fl t .
+If standard input is not a terminal,
+.Fl i
+is inactive and the default drop/kill behavior applies.
 .It Fl z
 Report the exit status of each target, including a zero status.  Without this
 flag only a non-zero exit status is reported.  Either way,

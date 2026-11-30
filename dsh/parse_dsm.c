@@ -42,9 +42,10 @@
  * timeout (-t), streaming (-s), verify (-v), continue (-c), exit status (-z),
  * silent (-Q), per-target output files (-F), run log (--log), monitor (-m),
  * trace (-T), locale export off (-L), -q (show config), -V, -h, and -X (ignore
- * DSH_* env vars).  -C is accepted but deferred to T15 (context modules); -i
- * (interactive notify) is deferred to T4 (needs the rewritten engine);
+ * DSH_* env vars).  -C is accepted but deferred to T15 (context modules);
  * remote-copy (-e/-E) is T5.  The deferred flags error rather than be ignored.
+ * -i (interactive notify) prompts on a non-responding (-v) or timed-out (-t)
+ * target; it requires one of those.
  */
 
 #include "includes.h"
@@ -490,7 +491,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	char		*Sflag = NULL;	/* -S csh|ksh */
 	char		*Cflag = NULL;	/* -C context (T15) */
 	int		 qflag = 0;	/* -q show config */
-	int		 iflag = 0;	/* -i notify (deferred to T4) */
+	int		 iflag = 0;	/* -i notify */
 	char		*Fflag = NULL;	/* -F output dir */
 	char		*logflag = NULL;	/* --log file */
 	int		 Lflag = 0;	/* -L: do not export locale */
@@ -658,14 +659,15 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		exit(1);
 	}
 
-	/* -i (interactive notify) depends on clean collective/watchdog handling,
-	 * which the T4 engine rewrite provides; deferred until then. */
-	if (iflag)
+	/* -i (DSM notify): prompt instead of dropping a node that fails -v
+	 * verification or killing one that exceeds the -t timeout.  It needs one
+	 * of those to have anything to prompt about. */
+	if (iflag && !inv->verify && tflag < 0)
 	{
-		print_error("-i: interactive notify is not implemented yet "
-		    "(arrives with T4)\n");
+		print_error("-i requires -v and/or -t\n");
 		exit(1);
 	}
+	inv->notify = iflag;
 
 	/* DSH_DEBUG is itself a DSH_* variable, so honor -X: check it through
 	 * env_get() after option parsing rather than reading getenv() up front. */

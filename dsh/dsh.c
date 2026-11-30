@@ -28,6 +28,8 @@
 
 #include "includes.h"
 
+#include <poll.h>	/* interruptible -i prompt reads */
+
 /*
  * Runtime signal state, shared between sig_handler and execute_command.
  * These are not command-line options, so they stay here rather than in the
@@ -44,6 +46,79 @@ sig_handler(int signum)
 		static const char msg[] = "Something must be hung, exiting...\n";
 		write(STDERR_FILENO, msg, sizeof(msg) - 1);
 		_exit(1);
+	}
+}
+
+/*
+ * Re-probe one target for -i retry: run the same reachability check the -v pass
+ * uses (ping -w 4 <host>) and report whether it responded.  Called only from
+ * main(), between the verify pass and the command, so a plain fork/exec/wait is
+ * fine (no engine threads are running).  The host is passed as its own argv
+ * element, never through a shell, so a hostile name cannot inject.
+ */
+static int
+ping_one(const char *host)
+{
+	pid_t	pid;
+	int	status;
+
+	if ((pid = fork()) < 0)
+		return 0;			/* cannot fork: treat as down */
+	if (pid == 0)
+	{
+		char	*av[] = { "ping", "-w", "4", (char *)host, NULL };
+		int	 dn = open("/dev/null", O_WRONLY);
+
+		if (dn >= 0)
+		{
+			dup2(dn, STDOUT_FILENO);
+			dup2(dn, STDERR_FILENO);
+			if (dn > STDERR_FILENO)
+				close(dn);
+		}
+		execvp(av[0], av);
+		_exit(127);
+	}
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	return (WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/*
+ * Read a line into buf for an -i prompt, interruptibly: poll stdin on short
+ * ticks and recheck `signaled`, so a Ctrl-C (which the SA_RESTART handler hides
+ * from a blocking fgets) still breaks the prompt.  Returns 1 on a line read,
+ * 0 on EOF or an interrupt.
+ */
+static int
+prompt_reply(char *buf, int size)
+{
+	for (;;)
+	{
+		struct pollfd	p;
+		int		r;
+		ssize_t		n;
+
+		p.fd = STDIN_FILENO;
+		p.events = POLLIN;
+		r = poll(&p, (nfds_t)1, 200);
+		if (signaled)
+			return 0;
+		if (r < 0)
+		{
+			if (errno == EINTR)
+				continue;
+			return 0;
+		}
+		if (r == 0)
+			continue;		/* tick: recheck signaled */
+		/* Raw read(), not fgets(): stdio could buffer-ahead extra lines or
+		 * block in a second read after a newline-less partial line. */
+		n = read(STDIN_FILENO, buf, (size_t)size - 1);
+		if (n <= 0)
+			return 0;
+		buf[n] = '\0';
+		return 1;
 	}
 }
 
@@ -319,6 +394,11 @@ main(int argc, char **argv)
 	set_sig(SIGQUIT, sig_handler);
 	signal(SIGABRT, &sig_handler);
 
+	/* -i needs a terminal to prompt on; with none it is inactive (a node that
+	 * fails -v is dropped, one that exceeds -t is killed, as without -i). */
+	if (inv.notify && !isatty(STDIN_FILENO))
+		print_error("-i inactive: stdin is not a terminal\n");
+
 	if (inv.verify)
 	{
 		char	*ping[] = { "ping", "-w", "4", NULL, NULL };
@@ -334,6 +414,68 @@ main(int argc, char **argv)
 		{
 			print_error("verify did not complete; command not run\n");
 			return 1;
+		}
+
+		/* -i notify: rather than silently drop a node that failed the probe,
+		 * prompt to retry it (re-ping) or continue without it.  A retry that
+		 * succeeds marks the node responding so it receives the command.
+		 * Continue drops the node from the collective, so it is excluded even
+		 * under -c (which otherwise dispatches every member regardless of the
+		 * responding flag).  A Ctrl-C at the prompt aborts the whole run. */
+		if (inv.notify && isatty(STDIN_FILENO))
+		{
+			struct member	*m, *next;
+
+			for (m = collective_get_next((struct member *)NULL);
+			     m != (struct member *)NULL && !signaled;
+			     m = next)
+			{
+				const char	*hn;
+				int		 decided = 0;
+
+				next = collective_get_next(m);	/* before any drop */
+				if (m->responding)
+					continue;
+				hn = (strcmp(inv.hn_method, "reliable") == 0)
+				    ? m->reliable : m->name;
+				while (!decided && !signaled)
+				{
+					char	ans[16];
+
+					fprintf(stderr, "dsh: %s did not respond. "
+					    "(r)etry or (c)ontinue without it? ", hn);
+					fflush(stderr);
+					if (!prompt_reply(ans, (int)sizeof(ans)))
+					{
+						/* EOF: no more input to decide with, so drop
+						 * the node rather than risk running on it under
+						 * -c.  A Ctrl-C instead sets `signaled` and is
+						 * handled by the abort after the scan. */
+						if (!signaled)
+							collective_drop_member(m);
+						break;
+					}
+					if (ans[0] == 'r' || ans[0] == 'R')
+					{
+						if (ping_one(hn))
+						{
+							m->responding = 1;
+							decided = 1;	/* responded: will run */
+						}
+						/* still down: prompt again */
+					}
+					else
+					{
+						collective_drop_member(m);
+						decided = 1;	/* continue without it */
+					}
+				}
+			}
+			if (signaled)
+			{
+				print_error("verify interrupted; command not run\n");
+				return 1;
+			}
 		}
 	}
 

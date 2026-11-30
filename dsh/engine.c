@@ -58,6 +58,7 @@ extern volatile sig_atomic_t sigcount;
 
 static pthread_mutex_t	out_mtx = PTHREAD_MUTEX_INITIALIZER;	/* output + rc */
 static pthread_mutex_t	cur_mtx = PTHREAD_MUTEX_INITIALIZER;	/* work cursor */
+static pthread_mutex_t	prompt_mtx = PTHREAD_MUTEX_INITIALIZER;	/* -i prompts */
 
 /* Per-run shared state (execute_command runs one at a time, never nested). */
 static const struct invocation	*g_inv;
@@ -67,6 +68,7 @@ static int			 g_timeout;	/* seconds, 0 = wait forever */
 static int			 g_argc;
 static char			**g_argv;	/* template; NULL slot = hostname */
 static int			 g_rc;		/* failed-target count */
+static int			 g_notify_tty;	/* -i given and stdin is a tty */
 
 /*
  * Hand out the next dispatchable target, skipping ones already known not to
@@ -110,6 +112,58 @@ build_argv(const char *name)
 		av[i] = g_argv[i] ? g_argv[i] : (char *)name;
 	av[g_argc] = (char *)NULL;
 	return av;
+}
+
+/*
+ * -i notify on a timeout: ask the operator how many more seconds to wait for
+ * this target (0, a non-number, or EOF means give up).  The caller holds
+ * prompt_mtx, so concurrent workers never prompt or read stdin at once, and
+ * calls this only when stdin is a tty (g_notify_tty) and the child is still
+ * running.  The read is interruptible: it polls stdin on POLL_TICK_MS ticks and
+ * rechecks `signaled`, so a Ctrl-C (which the SA_RESTART handler would not let
+ * fgets see) still unwinds the prompt promptly and the worker handles the stop.
+ */
+static int
+notify_extend_locked(const char *name)
+{
+	char	buf[64];
+	int	secs = 0;
+	ssize_t	n;
+
+	if (signaled)
+		return 0;
+	fprintf(stderr, "dsh: %s: timed out. seconds to keep waiting "
+	    "(0 = give up)? ", name);
+	fflush(stderr);
+	for (;;)
+	{
+		struct pollfd	p;
+		int		r;
+
+		p.fd = STDIN_FILENO;
+		p.events = POLLIN;
+		r = poll(&p, (nfds_t)1, POLL_TICK_MS);
+		if (signaled)
+			return 0;		/* give up; worker handles the stop */
+		if (r < 0)
+		{
+			if (errno == EINTR)
+				continue;
+			return 0;
+		}
+		if (r == 0)
+			continue;		/* tick: recheck signaled */
+		/* Raw read(), not fgets(): poll() watches the kernel fd, but stdio
+		 * could buffer-ahead extra lines (hiding a later answer) or block in
+		 * a second read after a newline-less partial line. */
+		n = read(STDIN_FILENO, buf, sizeof(buf) - 1);
+		if (n > 0)
+		{
+			buf[n] = '\0';
+			secs = atoi(buf);
+		}
+		return (secs > 0) ? secs : 0;
+	}
 }
 
 /* Run one target to completion: fork+exec, drain its pipes, emit, reap. */
@@ -206,6 +260,26 @@ run_target(struct member *m)
 		}
 		if (deadline && time(NULL) >= deadline)
 		{
+			int	extra = 0;
+
+			/* -i notify: offer to extend the wait instead of killing. */
+			if (g_notify_tty)
+			{
+				pthread_mutex_lock(&prompt_mtx);
+				if (signaled)
+				{
+					pthread_mutex_unlock(&prompt_mtx);
+					killed = 1;
+					break;
+				}
+				extra = notify_extend_locked(name);
+				pthread_mutex_unlock(&prompt_mtx);
+			}
+			if (extra > 0)
+			{
+				deadline = time(NULL) + extra;	/* keep waiting */
+				continue;
+			}
 			killed = 2;		/* timeout */
 			break;
 		}
@@ -310,6 +384,69 @@ run_target(struct member *m)
 				    &proc.errcount, 0, inv) < 0)
 					io_fail = 1;
 				pthread_mutex_unlock(&out_mtx);
+			}
+		}
+	}
+
+	/* A timed-out target may actually have exited while we were prompting (-i)
+	 * or in the instant between the deadline check and here; if so, reap it and
+	 * treat it as a normal completion rather than killing/mis-marking it. */
+	if (killed == 2 && waitpid(proc.pid, &proc.status, WNOHANG) == proc.pid)
+	{
+		time_t	ddl;
+
+		proc.pid = 0;
+		killed = 0;
+		/* It completed, so show its buffered output instead of discarding
+		 * it as a kill would.  Drain with poll (so EOF is real, never an
+		 * EAGAIN misread) and bound it, in case a descendant still holds a
+		 * pipe open after the child exited. */
+		ddl = time(NULL) + 2;
+		while ((proc.pstdout >= 0 || proc.pstderr >= 0) &&
+		    time(NULL) < ddl)
+		{
+			struct pollfd	pfd[2];
+			int		nfd = 0, oi = -1, ei = -1, rr;
+
+			if (proc.pstdout >= 0)
+			{
+				pfd[nfd].fd = proc.pstdout;
+				pfd[nfd].events = POLLIN;
+				oi = nfd++;
+			}
+			if (proc.pstderr >= 0)
+			{
+				pfd[nfd].fd = proc.pstderr;
+				pfd[nfd].events = POLLIN;
+				ei = nfd++;
+			}
+			if (poll(pfd, (nfds_t)nfd, 200) <= 0)
+				continue;
+			if (oi >= 0 && (pfd[oi].revents &
+			    (POLLIN | POLLHUP | POLLERR)))
+			{
+				rr = proc_read(proc.pstdout, &proc.outbuffer,
+				    &proc.outcount);
+				if (rr == PROC_READ_OOM)
+					io_fail = 1;	/* truncated: fail it */
+				if (rr <= 0)
+				{
+					close(proc.pstdout);
+					proc.pstdout = -1;
+				}
+			}
+			if (ei >= 0 && (pfd[ei].revents &
+			    (POLLIN | POLLHUP | POLLERR)))
+			{
+				rr = proc_read(proc.pstderr, &proc.errbuffer,
+				    &proc.errcount);
+				if (rr == PROC_READ_OOM)
+					io_fail = 1;
+				if (rr <= 0)
+				{
+					close(proc.pstderr);
+					proc.pstderr = -1;
+				}
 			}
 		}
 	}
@@ -428,6 +565,10 @@ execute_command(const struct invocation *inv, int quiet, int timeout,
 	g_argv = argv;
 	g_rc = 0;
 	g_cur = collective_get_next((struct member *)NULL);
+	/* -i timeout prompting applies to the real command only (not the quiet
+	 * -v probe, whose timeouts just mark a node non-responding) and only with
+	 * a terminal to prompt on. */
+	g_notify_tty = (!quiet && inv->notify && isatty(STDIN_FILENO));
 
 	if (!quiet && inv->echo)
 	{
