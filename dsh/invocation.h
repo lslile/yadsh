@@ -90,6 +90,15 @@ struct invocation
  */
 void push_remote_argv(struct invocation *inv, char *argument);
 
+/*
+ * Parse a non-negative base-10 integer (e.g. a timeout) from an option or
+ * environment string.  Returns 0 and stores the value in *out, or -1 on
+ * empty, non-numeric, trailing-junk, negative or out-of-range input (leaving
+ * *out untouched).  Shared by the dialect parsers; implemented in
+ * invocation.c.
+ */
+int parse_nonneg_int(const char *s, int *out);
+
 /* Free everything a parser allocated into *inv (but not *inv itself). */
 void invocation_free(struct invocation *inv);
 

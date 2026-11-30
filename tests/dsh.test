@@ -78,4 +78,27 @@ printf '%s\n' "$out" | grep -q '\[-p\]\[2222\]\[127\.0\.0\.1\]\[uptime\]' || {
 	echo "-o space value: not split"; printf '%s\n' "$out"; rm -f "$pr"; exit 1; }
 rm -f "$pr"
 
+# -t selects the remote shell syntax: csh family (csh, tcsh -> setenv) and
+# Bourne family (sh, ksh -> export).  csh/tcsh are equivalent, as are sh/ksh.
+# Any other shell (zsh, bash, ...) is rejected.  -q lists the collective and
+# exits, so this exercises the parse without a remote run.
+for s in csh tcsh sh ksh; do
+	"$DSH" -t "$s" -w 127.0.0.1 -q >/dev/null 2>&1 || {
+		echo "-t $s: expected acceptance"; exit 1; }
+done
+for s in zsh bash foo; do
+	if "$DSH" -t "$s" -w 127.0.0.1 -q >/dev/null 2>&1; then
+		echo "-t $s: expected a parse error"; exit 1
+	fi
+done
+
+# DSH_TIMEOUT must be a non-negative integer; junk is rejected rather than
+# atoi()'d to 0.  A whitespace-only value counts as junk (no conversion).
+if DSH_TIMEOUT=abc "$DSH" -w 127.0.0.1 -q >/dev/null 2>&1; then
+	echo "DSH_TIMEOUT=abc: expected a parse error"; exit 1
+fi
+if DSH_TIMEOUT='   ' "$DSH" -w 127.0.0.1 -q >/dev/null 2>&1; then
+	echo "DSH_TIMEOUT='   ': expected a parse error"; exit 1
+fi
+
 echo "dsh: OK"

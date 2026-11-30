@@ -41,7 +41,7 @@
 .Op Fl i
 .Op Fl v
 .Op Fl c
-.Op Fl t Ar csh|sh
+.Op Fl t Ar csh|tcsh|sh|ksh
 .Op Fl d Li | Fl D
 .Op Fl l Ar login_name
 .Op Fl w Ar {host_name|@netgroup},... | Fl
@@ -166,13 +166,18 @@ returned a non-zero exit code.  If this flag is not set
 .Nm
 will remove hosts that are not responding or have returned a non-zero
 exit code for the remainder of the session.
-.It Fl t Ar sh|csh
+.It Fl t Ar csh|tcsh|sh|ksh
 Specifies the target shell syntax.  This flag is used to create the syntax
-of the internal environment variables passed with the command.  Supported
-shells are
-.Ic sh
+of the internal environment variables passed with the command: only the
+.Ic setenv
+(csh family: csh, tcsh) versus
+.Ic export
+(Bourne family: sh, ksh) distinction matters, so csh and tcsh are equivalent,
+as are sh and ksh.  Supported shells are
+.Ic csh , tcsh , sh
 and
-.Ic csh .
+.Ic ksh ;
+any other value is rejected.
 The default is
 .Ic csh .
 .It Fl d

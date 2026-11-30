@@ -118,8 +118,15 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	dshpath = (envp = getenv("DSHPATH")) ? envp : DSHPATH_DFLT;
 	debug_msg("DSHPATH = %s\n", dshpath);
 
-	if (getenv("DSH_TIMEOUT"))
-		inv->timeout = atoi(getenv("DSH_TIMEOUT"));
+	if ((envp = getenv("DSH_TIMEOUT")) != NULL)
+	{
+		if (parse_nonneg_int(envp, &inv->timeout) != 0)
+		{
+			print_error("DSH_TIMEOUT=%s: expected a non-negative "
+			    "integer (timeout in seconds)\n", envp);
+			exit(1);
+		}
+	}
 	debug_msg("DSH_TIMEOUT = %d\n", inv->timeout);
 
 	if (getenv("DSH_COLLATE") != NULL)
@@ -188,7 +195,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 					tflag = 1;
 				else
 				{
-					print_error("%s unknown shell syntax.\n", optarg);
+					print_error("-t %s: expected csh, tcsh, "
+					    "sh or ksh\n", optarg);
 					exit(1);
 				}
 				break;

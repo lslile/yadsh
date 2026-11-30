@@ -36,7 +36,7 @@ usage(char *program)
 
         printf("Usage: %s [-q]\n", name);
         printf("       %s [-h]\n", name);
-        printf("       %s [-i] [-v] [-c] [-t csh|sh] [-d] [-D] [-l login_name]\n", name);
+        printf("       %s [-i] [-v] [-c] [-t csh|tcsh|sh|ksh] [-d] [-D] [-l login_name]\n", name);
         printf("           [-w {host_name|@netgroup[,...] | -} [-f fanout_value]\n");
        	printf("           [-o \"flags_and_parms\"] [-Y domain] [command]\n");
 

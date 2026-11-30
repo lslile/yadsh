@@ -36,6 +36,39 @@
 
 #include "includes.h"
 
+#include <limits.h>
+
+/*
+ * Parse a non-negative base-10 integer (a timeout or similar count) from a
+ * command-line option argument or an environment variable.  Returns 0 and
+ * stores the value in *out on success; returns -1 (leaving *out untouched)
+ * when the string is empty, is not a base-10 integer, carries trailing
+ * non-space junk, is negative, or overflows int.  Callers report the error
+ * with the option or variable name, so a value like `-t sh' (atoi() would
+ * silently yield 0, i.e. "wait indefinitely") fails loudly instead.
+ */
+int
+parse_nonneg_int(const char *s, int *out)
+{
+	char	*end;
+	long	 v;
+
+	if (s == NULL || *s == '\0')
+		return -1;
+
+	errno = 0;
+	v = strtol(s, &end, 10);
+	if (end == s)		/* no digits converted: "", "sh", all-whitespace */
+		return -1;
+	while (isspace((unsigned char)*end))
+		end++;
+	if (errno != 0 || *end != '\0' || v < 0 || v > INT_MAX)
+		return -1;
+
+	*out = (int)v;
+	return 0;
+}
+
 void
 push_remote_argv(struct invocation *inv, char *argument)
 {

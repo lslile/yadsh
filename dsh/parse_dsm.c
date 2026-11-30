@@ -118,6 +118,20 @@ env_get(const char *name)
 	return getenv(name);
 }
 
+/*
+ * The remote shell syntaxes dsh knows how to export DSH_PATH for.  Only the
+ * export-vs-setenv distinction matters: the csh family (csh, tcsh) uses
+ * `setenv', while the Bourne family (sh, ksh) uses `export'.  We accept
+ * exactly these four and reject anything else rather than assume an unknown
+ * shell (zsh, say) is Bourne-style.
+ */
+static int
+valid_syntax(const char *s)
+{
+	return strcmp(s, "csh") == 0 || strcmp(s, "tcsh") == 0 ||
+	    strcmp(s, "ksh") == 0 || strcmp(s, "sh") == 0;
+}
+
 /* Return strdup("base,add"), freeing base.  Avoids asprintf (not portable
  * without _GNU_SOURCE on glibc). */
 static char *
@@ -488,7 +502,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	char		*lflag = NULL;	/* -l user */
 	char		*oflag = NULL;	/* -o node options */
 	char		*rflag = NULL;	/* -r remote shell */
-	char		*Sflag = NULL;	/* -S csh|ksh */
+	char		*Sflag = NULL;	/* -S csh|tcsh|sh|ksh */
 	char		*Cflag = NULL;	/* -C context (T15) */
 	int		 qflag = 0;	/* -q show config */
 	int		 iflag = 0;	/* -i notify */
@@ -569,7 +583,14 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				fflag = atoi(optarg);
 				break;
 			case 't':
-				tflag = atoi(optarg);
+				if (parse_nonneg_int(optarg, &tflag) != 0)
+				{
+					print_error("-t %s: expected a "
+					    "non-negative integer (timeout in "
+					    "seconds; 0 waits indefinitely)\n",
+					    optarg);
+					exit(1);
+				}
 				break;
 			case 's':
 				sflag = 1;
@@ -663,10 +684,9 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		}
 	}
 
-	if (Sflag != NULL && strcmp(Sflag, "csh") != 0 &&
-	    strcmp(Sflag, "ksh") != 0)
+	if (Sflag != NULL && !valid_syntax(Sflag))
 	{
-		print_error("-S %s: expected csh or ksh\n", Sflag);
+		print_error("-S %s: expected csh, tcsh, sh or ksh\n", Sflag);
 		exit(1);
 	}
 
@@ -700,9 +720,21 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	if (inv->fanout <= 0)
 		inv->fanout = 64;
 
-	inv->timeout = (envp = env_get("DSH_TIMEOUT")) ? atoi(envp) : DSM_TIMEOUT;
+	/* -t overrides DSH_TIMEOUT, so when -t is given the environment value is
+	 * not used -- and an unused env value is not validated or rejected. */
 	if (tflag >= 0)
 		inv->timeout = tflag;
+	else if ((envp = env_get("DSH_TIMEOUT")) != NULL)
+	{
+		if (parse_nonneg_int(envp, &inv->timeout) != 0)
+		{
+			print_error("DSH_TIMEOUT=%s: expected a non-negative "
+			    "integer (timeout in seconds)\n", envp);
+			exit(1);
+		}
+	}
+	else
+		inv->timeout = DSM_TIMEOUT;
 
 	/* -F / DSH_OUTPUT: directory for per-target output copies.
 	 * --log / DSH_LOG: run log file.  Flag wins over env (env honors -X). */
@@ -721,10 +753,23 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	else if ((envp = env_get("DSH_LOG")) != NULL)
 		inv->log_path = strdup(envp);
 
-	syntax = (envp = env_get("DSH_SYNTAX")) ? envp : "ksh";
+	/* -S overrides DSH_SYNTAX; an unused (overridden) env value is not
+	 * validated.  Sflag was already checked at the -S validation above. */
 	if (Sflag != NULL)
 		syntax = Sflag;
-	csh = (strcmp(syntax, "csh") == 0);
+	else if ((envp = env_get("DSH_SYNTAX")) != NULL)
+	{
+		if (!valid_syntax(envp))
+		{
+			print_error("DSH_SYNTAX=%s: expected csh, tcsh, sh or "
+			    "ksh\n", envp);
+			exit(1);
+		}
+		syntax = envp;
+	}
+	else
+		syntax = "ksh";
+	csh = (strcmp(syntax, "csh") == 0 || strcmp(syntax, "tcsh") == 0);
 
 	rsh = rflag ? rflag : (envp = env_get("DSH_NODE_RSH")) ? envp : NULL;
 	if (rsh == NULL)

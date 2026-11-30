@@ -238,4 +238,65 @@ printf '%s\n' "$out" | grep -q '\[-o\]\[LogLevel=ERROR\]\[127\.0\.0\.1\]\[uptime
 	echo "-o single: wrong split/order"; printf '%s\n' "$out"; rm -f "$pr"; exit 1; }
 rm -f "$pr"
 
+# -t is the DSM timeout in seconds.  A non-numeric value must be rejected, not
+# silently atoi()'d to 0 (which disables the watchdog, so an unreachable node
+# waits forever -- the bug this guards).  `-t 0' legitimately means indefinite.
+if "$DSH" -t sh -q >/dev/null 2>&1; then
+	echo "-t sh: expected a parse error (non-numeric timeout)"; exit 1
+fi
+tval=$("$DSH" -t 10 -q 2>/dev/null | sed -n 's/.*timeout[^:]*: *//p')
+[ "$tval" = "10 s" ] || { echo "-t 10: got '$tval'"; exit 1; }
+tval=$("$DSH" -t 0 -q 2>/dev/null | sed -n 's/.*timeout[^:]*: *//p')
+[ "$tval" = "(wait indefinitely)" ] || { echo "-t 0: got '$tval'"; exit 1; }
+if DSH_TIMEOUT=abc "$DSH" -q >/dev/null 2>&1; then
+	echo "DSH_TIMEOUT=abc: expected a parse error"; exit 1
+fi
+
+# -S / DSH_SYNTAX accept exactly csh, tcsh, sh and ksh.  Only setenv (csh
+# family: csh, tcsh) vs export (Bourne family: sh, ksh) matters, so csh/tcsh
+# are equivalent, as are sh/ksh; an unknown shell (zsh) is rejected rather than
+# assumed Bourne-style.
+for s in csh tcsh sh ksh; do
+	sval=$("$DSH" -S "$s" -q 2>/dev/null | sed -n 's/.*remote syntax[^:]*: *//p')
+	[ "$sval" = "$s" ] || { echo "-S $s: got '$sval'"; exit 1; }
+done
+if "$DSH" -S zsh -q >/dev/null 2>&1; then
+	echo "-S zsh: expected a parse error"; exit 1
+fi
+if DSH_SYNTAX=zsh "$DSH" -q >/dev/null 2>&1; then
+	echo "DSH_SYNTAX=zsh: expected a parse error"; exit 1
+fi
+
+# The family split must drive the actual export syntax: csh and tcsh emit
+# `setenv PATH', sh and ksh emit `export PATH'.  -T traces the remote command;
+# LC_* are unset above so only the PATH setup word appears.
+for s in csh tcsh; do
+	DSH_PATH=/opt/bin "$DSH" -S "$s" -T -r "$FAKE" -n 127.0.0.1 true 2>&1 \
+	    | grep -q 'setenv PATH /opt/bin' || {
+		echo "-S $s: expected setenv (csh family)"; exit 1; }
+done
+for s in sh ksh; do
+	DSH_PATH=/opt/bin "$DSH" -S "$s" -T -r "$FAKE" -n 127.0.0.1 true 2>&1 \
+	    | grep -q 'export PATH' || {
+		echo "-S $s: expected export (Bourne family)"; exit 1; }
+done
+
+# A whitespace-only value is not a number (strtol does no conversion): it must
+# be rejected, not accepted as 0.
+if "$DSH" -t '   ' -q >/dev/null 2>&1; then
+	echo "-t '   ': expected a parse error"; exit 1
+fi
+if DSH_TIMEOUT='   ' "$DSH" -q >/dev/null 2>&1; then
+	echo "DSH_TIMEOUT='   ': expected a parse error"; exit 1
+fi
+# Trailing whitespace around a valid number is accepted.
+tval=$("$DSH" -t '10 ' -q 2>/dev/null | sed -n 's/.*timeout[^:]*: *//p')
+[ "$tval" = "10 s" ] || { echo "-t '10 ': got '$tval'"; exit 1; }
+# -t overrides DSH_TIMEOUT, so a bad (and therefore unused) env value must not
+# abort the run; likewise -S overrides DSH_SYNTAX.
+tval=$(DSH_TIMEOUT=bad "$DSH" -t 10 -q 2>/dev/null | sed -n 's/.*timeout[^:]*: *//p')
+[ "$tval" = "10 s" ] || { echo "-t over bad DSH_TIMEOUT: got '$tval'"; exit 1; }
+sval=$(DSH_SYNTAX=bad "$DSH" -S sh -q 2>/dev/null | sed -n 's/.*remote syntax[^:]*: *//p')
+[ "$sval" = "sh" ] || { echo "-S over bad DSH_SYNTAX: got '$sval'"; exit 1; }
+
 echo "dsh-dsm: OK"

@@ -54,7 +54,7 @@
 .Op Fl l Ar user
 .Op Fl o Dq Ar node_options
 .Op Fl r Ar node_remote_shell
-.Op Fl S Ar csh|ksh
+.Op Fl S Ar csh|tcsh|sh|ksh
 .Op Fl X Op Ar env_list
 .Op command
 .Sh DESCRIPTION
@@ -210,10 +210,15 @@ options.
 .It Fl r Ar node_remote_shell
 The remote shell command used to reach node targets, overriding
 .Ev DSH_NODE_RSH .
-.It Fl S Ar csh|ksh
+.It Fl S Ar csh|tcsh|sh|ksh
 Remote shell syntax used when exporting
 .Ev DSH_PATH
-to the target.  The default is
+to the target.  Only the
+.Ic setenv
+(csh family: csh, tcsh) versus
+.Ic export
+(Bourne family: sh, ksh) distinction matters, so csh and tcsh are equivalent,
+as are sh and ksh; any other value is rejected.  The default is
 .Ic ksh .
 .It Fl X Op Ar env_list
 Ignore the
@@ -258,7 +263,8 @@ The default fanout.  Overridden by
 The default timeout in seconds.  Overridden by
 .Fl t .
 .It Ev DSH_SYNTAX
-The default remote syntax, csh or ksh.  Overridden by
+The default remote syntax: csh, tcsh, sh or ksh (csh and tcsh are equivalent,
+as are sh and ksh).  Overridden by
 .Fl S .
 .It Ev DSH_PATH
 A
