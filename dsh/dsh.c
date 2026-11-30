@@ -388,7 +388,11 @@ main(int argc, char **argv)
 	}
 
 	if (inv.quiet)
-		return collective_display(&inv);
+	{
+		int rc = collective_display(&inv);
+		invocation_free(&inv);
+		return rc;
+	}
 
 	set_sig(SIGINT, sig_handler);
 	set_sig(SIGQUIT, sig_handler);
