@@ -1,0 +1,74 @@
+name: Mirror to GitLab
+
+# Push main to the internal GitLab (lile/yadsh) over SSH with a deploy key, so
+# the live @build integration lane there runs on every change landed on GitHub
+# (canonical).  Chain is one-way: GitHub -> GitLab -> SourceForge (GitLab's own
+# push mirror).  The push is NOT forced, so a divergence fails loud instead of
+# clobbering GitLab; nobody is meant to commit on GitLab directly.
+#
+# Prereqs (one-time, already in place):
+#   - GitLab deploy key "github-actions-mirror" (write) enabled on lile/yadsh
+#     and added to main's protected-branch allowed-push list (needs GitLab
+#     >= 18.10 on Free; this instance is 19.6.2).
+#   - Repo secret GITLAB_DEPLOY_KEY = the matching private key.
+#   - GitLab SSH reachable from the public internet at gitlab.unistd.com:22.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Never let two mirror pushes race; don't cancel an in-flight one (we must not
+# drop a push).
+concurrency:
+  group: mirror-to-gitlab
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Push main to GitLab
+    runs-on: ubuntu-latest
+    # Only the canonical repo mirrors; forks must not try (and have no secret).
+    if: github.repository == 'lslile/yadsh'
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push main to GitLab over SSH
+        env:
+          GITLAB_DEPLOY_KEY: ${{ secrets.GITLAB_DEPLOY_KEY }}
+          GITLAB_HOST: gitlab.unistd.com
+          GITLAB_REPO: lile/yadsh
+        run: |
+          set -euo pipefail
+
+          if [ -z "${GITLAB_DEPLOY_KEY:-}" ]; then
+            echo "GITLAB_DEPLOY_KEY secret is empty or unset" >&2
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+
+          # Write the private key with exactly one trailing newline: OpenSSH
+          # rejects a key that lacks it, and a GitHub secret may have stored it
+          # with or without one.
+          install -m600 /dev/null ~/.ssh/id_gitlab
+          printf '%s' "$GITLAB_DEPLOY_KEY" > ~/.ssh/id_gitlab
+          [ -n "$(tail -c1 ~/.ssh/id_gitlab)" ] && printf '\n' >> ~/.ssh/id_gitlab
+
+          # Pin GitLab's SSH host key, verified out of band from inside the
+          # network, so a MITM on the runner's path cannot impersonate GitLab
+          # (a live ssh-keyscan on a fresh runner would trust any key offered).
+          printf '%s\n' "$GITLAB_HOST ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINxbl2F0Vxv+th73kWhwLV6x+Hyv6ocfEYhEMf4cI1ba" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/id_gitlab -o IdentitiesOnly=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o StrictHostKeyChecking=yes"
+
+          git remote add gitlab "ssh://git@${GITLAB_HOST}:22/${GITLAB_REPO}.git"
+
+          # Fast-forward-only push of the ref that triggered us (refs/heads/main).
+          git push gitlab "HEAD:${GITHUB_REF}"
