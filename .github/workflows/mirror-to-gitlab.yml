@@ -11,7 +11,7 @@ name: Mirror to GitLab
 #     and added to main's protected-branch allowed-push list (needs GitLab
 #     >= 18.10 on Free; this instance is 19.6.2).
 #   - Repo secret GITLAB_DEPLOY_KEY = the matching private key.
-#   - GitLab SSH reachable from the public internet at gitlab.unistd.com:22.
+#   - GitLab SSH reachable from the public internet at gitlab.kvm.unistd.com:22.
 
 on:
   push:
@@ -41,7 +41,7 @@ jobs:
       - name: Push main to GitLab over SSH
         env:
           GITLAB_DEPLOY_KEY: ${{ secrets.GITLAB_DEPLOY_KEY }}
-          GITLAB_HOST: gitlab.unistd.com
+          GITLAB_HOST: gitlab.kvm.unistd.com
           GITLAB_REPO: lile/yadsh
         run: |
           set -euo pipefail
