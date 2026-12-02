@@ -168,6 +168,19 @@ grep -qx hello "$OD/127.0.0.1.output" || {
 	echo "-F: did not append (first run lost)"; rm -rf "$OD"; exit 1; }
 rm -rf "$OD"
 
+# Launched with stdin AND stdout closed, dsh must still run correctly: the
+# startup std-fd sanitize binds the closed descriptors to /dev/null, so a
+# child's dup2 plumbing stays correct.  Without it, the next pipe reuses fd 1
+# and the child's stdout is lost (the run fails).  The console is now /dev/null
+# and cannot be read, so -F captures the result for the assertion.
+OD="./dsm-closedfd.$$"; rm -rf "$OD"; mkdir "$OD"
+rc=0
+run_dsh -F "$OD" -n 127.0.0.1 echo closedok <&- >&- 2>/dev/null || rc=$?
+[ "$rc" -eq 0 ] || { echo "closed-fd launch: exit $rc"; rm -rf "$OD"; exit 1; }
+grep -qx closedok "$OD/127.0.0.1.output" || {
+	echo "closed-fd launch: output lost (child mis-plumbed)"; rm -rf "$OD"; exit 1; }
+rm -rf "$OD"
+
 # --log appends the tagged output to a log file across runs.
 LOG="./dsm-log.$$"
 rm -f "$LOG"

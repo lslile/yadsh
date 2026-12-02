@@ -323,6 +323,39 @@ run_local(const char *cmd)
 
 /* execute_command() is the threaded engine, defined in engine.c. */
 
+/*
+ * Make sure the standard descriptors are open before anything else runs.  If
+ * dsh is started with stdin, stdout or stderr closed, the next open() or pipe()
+ * reuses fd 0, 1 or 2, and a later child's dup2() plumbing -- proc_spawn() for
+ * the remote command, and the -e/-E copy in engine.c -- could then route a
+ * child's stdio onto the wrong descriptor (e.g. its stdout into a capture pipe).
+ * Binding any closed standard fd to /dev/null keeps that assumption true for
+ * every child.  Runs once here, in the single-threaded parent, before any fd is
+ * opened.
+ */
+static void
+ensure_std_fds(void)
+{
+	int	fd;
+
+	for (fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++)
+	{
+		int	nfd;
+
+		if (fcntl(fd, F_GETFD) != -1 || errno != EBADF)
+			continue;	/* already open (or an error we leave alone) */
+		nfd = open("/dev/null",
+		    (fd == STDIN_FILENO) ? O_RDONLY : O_WRONLY);
+		if (nfd < 0)
+			return;		/* no /dev/null: nothing more we can do */
+		if (nfd != fd)
+		{
+			(void)dup2(nfd, fd);
+			(void)close(nfd);
+		}
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -333,6 +366,8 @@ main(int argc, char **argv)
 	char			*prompt;		/* only the readline loop uses it */
 #endif
 	int			 rc = 0;
+
+	ensure_std_fds();	/* before any open()/pipe(): see above */
 
 	memset(&inv, 0, sizeof(inv));
 
