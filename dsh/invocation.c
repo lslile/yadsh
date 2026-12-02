@@ -95,6 +95,43 @@ push_remote_argv(struct invocation *inv, char *argument)
 	inv->remote_argc++;
 }
 
+/*
+ * Append one word to inv->copy_argv (the -e/-E copy-command prefix), keeping it
+ * NULL-terminated.  Mirrors push_remote_argv; shared so a dialect parser never
+ * reimplements the grow.  A NULL word is not stored (there is no reserved slot
+ * in the copy prefix: the engine appends the local file and the per-target
+ * destination after this prefix itself).
+ */
+void
+push_copy_argv(struct invocation *inv, char *word)
+{
+	char **tmp;
+
+	if ((tmp = (char **)malloc(sizeof(char *) * (inv->copy_argc + 2))) == NULL)
+	{
+		perror("Unable to allocate copy arguments - malloc");
+		exit(1);
+	}
+	memset(tmp, '\0', sizeof(char *) * (inv->copy_argc + 2));
+
+	if (inv->copy_argv)
+	{
+		memcpy(tmp, inv->copy_argv, inv->copy_argc * sizeof(char *));
+		free(inv->copy_argv);
+	}
+	inv->copy_argv = tmp;
+
+	if (word)
+	{
+		if ((inv->copy_argv[inv->copy_argc] = strdup(word)) == NULL)
+		{
+			perror("strdup");
+			exit(1);
+		}
+	}
+	inv->copy_argc++;
+}
+
 void
 invocation_free(struct invocation *inv)
 {
@@ -129,5 +166,33 @@ invocation_free(struct invocation *inv)
 	{
 		free(inv->log_path);
 		inv->log_path = (char *)NULL;
+	}
+
+	/* T5 file distribution: copy-command prefix and per-file paths. */
+	if (inv->copy_argv)
+	{
+		for (i = 0; i < inv->copy_argc; i++)
+		{
+			if (inv->copy_argv[i])
+			{
+				free(inv->copy_argv[i]);
+				inv->copy_argv[i] = (char *)NULL;
+			}
+		}
+		free(inv->copy_argv);
+		inv->copy_argv = (char **)NULL;
+	}
+	inv->copy_argc = 0;
+	for (i = 0; i < inv->ncopy; i++)
+	{
+		free(inv->copy[i].local);
+		free(inv->copy[i].remote);
+		inv->copy[i].local = inv->copy[i].remote = (char *)NULL;
+	}
+	inv->ncopy = 0;
+	if (inv->copy_user)
+	{
+		free(inv->copy_user);
+		inv->copy_user = (char *)NULL;
 	}
 }

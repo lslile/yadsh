@@ -80,6 +80,24 @@ struct invocation
 	int	  remote_argc;	/* element count (excludes the NULL terminator) */
 	char	**remote_cmdv;	/* -> the command words within remote_argv */
 	int	  cmd_argc;	/* trailing command-word count; 0 => interactive */
+
+	/*
+	 * T5 file distribution (dsh.dsm -e/-E).  When -e (local script) or -E
+	 * (environment file) is given, each target first gets one or two local
+	 * files copied to a random /tmp name with the resolved copy program,
+	 * before the remote command runs.  The engine performs the per-target
+	 * copy; everything constant across targets (the copy-command prefix, the
+	 * random remote paths, the rewritten command words and the -E source
+	 * prefix) is built by the dialect parser.  ncopy == 0 disables the stage.
+	 */
+	int	  ncopy;		/* number of files to ship per target (0-2) */
+	struct {
+		char	*local;		/* local file to copy */
+		char	*remote;	/* random /tmp path it lands at on each target */
+	} copy[2];
+	char	**copy_argv;	/* copy-program prefix (prog + flags), NULL-terminated */
+	int	  copy_argc;	/* prefix element count (excludes the NULL terminator) */
+	char	 *copy_user;	/* -l user, folded into the user@host dest, or NULL */
 };
 
 /*
@@ -89,6 +107,14 @@ struct invocation
  * every dialect parser; implemented in invocation.c.
  */
 void push_remote_argv(struct invocation *inv, char *argument);
+
+/*
+ * Append one word to inv->copy_argv, the -e/-E copy-command prefix (program
+ * plus its flags).  The engine appends the local file and the per-target
+ * destination after this prefix.  Shared by the dialect parsers; implemented
+ * in invocation.c.
+ */
+void push_copy_argv(struct invocation *inv, char *word);
 
 /*
  * Parse a non-negative base-10 integer (e.g. a timeout) from an option or

@@ -1,0 +1,272 @@
+#!/bin/sh
+# dsh.dsm (DSM dialect) T5 file distribution: -e (run a local script on each
+# target) and -E (export a local environment file before the command).  No real
+# cluster or copy program is needed: a shell-faithful fake remote command runs
+# the words locally, and a fake copy program cp's the file to the random /tmp
+# path dsh chose (host is loopback, so "remote" /tmp is this box's /tmp).  The
+# fake copy also logs its argv so the chosen copy-command shape can be checked.
+set -e
+
+DSH=${DSH:-../dsh/dsh.dsm}
+
+# Keep the parser from prepending PATH/locale setup words, so the fake remote
+# sees only dsh's own -e/-E words plus the command (matches dsh-dsm.test).
+export DSH_PATH=''
+unset LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY \
+      LC_NUMERIC LC_TIME LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE \
+      LC_MEASUREMENT LC_IDENTIFICATION 2>/dev/null || true
+unset DSH_NODE_RCP DSH_DEVICE_RCP DSH_ENVIRONMENT 2>/dev/null || true
+
+HOST=127.0.0.1
+
+fail() { echo "dsh-dsm-filedist: FAIL: $*" >&2; exit 1; }
+
+WORK=$(mktemp -d)
+# Remove every /tmp file the fake copy created (recorded in $WORK/copied),
+# then the work dir.  Avoids a blanket rm of /tmp/dsh.* that could hit a
+# concurrent run.
+cleanup() {
+	if [ -f "$WORK/copied" ]; then
+		while read -r p; do [ -n "$p" ] && rm -f "$p"; done < "$WORK/copied"
+	fi
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# Shell-faithful fake remote command: drop the host, run the remaining words
+# through a shell exactly as rsh/ssh would (so chmod+exec and `. file' work).
+RSH="$WORK/rsh"
+cat > "$RSH" <<'EOF'
+#!/bin/sh
+shift
+exec sh -c "$*"
+EOF
+chmod +x "$RSH"
+
+# Fake copy program: logs its argv, records the destination path for cleanup,
+# and copies the local file to that path (stripping the [user@]host: prefix).
+# dest is the last argument, the local file the one before it.
+RCP="$WORK/rcp"
+cat > "$RCP" <<EOF
+#!/bin/sh
+echo "ARGV: \$*" >> "$WORK/copyargv"
+n=\$#; i=1; lf=; dest=
+for a in "\$@"; do
+	[ \$i -eq \$((n - 1)) ] && lf=\$a
+	[ \$i -eq \$n ] && dest=\$a
+	i=\$((i + 1))
+done
+path=\${dest#*:}
+echo "\$path" >> "$WORK/copied"
+cp "\$lf" "\$path"
+EOF
+chmod +x "$RCP"
+
+# A copy program that always fails.
+RCPFAIL="$WORK/rcpfail"
+printf '#!/bin/sh\necho "rcp: permission denied (simulated)" >&2\nexit 1\n' > "$RCPFAIL"
+chmod +x "$RCPFAIL"
+
+# A -e payload carrying a CR and a non-ASCII byte in a comment, so a byte-exact
+# copy can be proven (a shell cat-pipe would have mangled these); it still runs.
+printf '#!/bin/sh\n# binary-ish bytes: \r\342\230\203\necho "RAN marker=$1 n=$#"\n' \
+	> "$WORK/hello.sh"
+chmod +x "$WORK/hello.sh"
+
+# ---------------------------------------------------------------------------
+# -e: the local script is copied and run with its arguments; argv[0] (the
+# script name) is consumed locally, so the script sees only the trailing args.
+out=$(DSH_NODE_RCP="$RCP" "$DSH" -r "$RSH" -n "$HOST" -e "$WORK/hello.sh" MARK extra 2>&1)
+printf '%s\n' "$out" | grep -q 'RAN marker=MARK n=2' || {
+	fail "-e: script did not run with its args: $out"; }
+
+# The shipped file is byte-identical to the local original (binary-safe copy:
+# the CR/non-ASCII bytes survived).
+shipped=$(tail -n1 "$WORK/copied")
+cmp -s "$shipped" "$WORK/hello.sh" || fail "-e: shipped file is not byte-identical"
+
+# ---------------------------------------------------------------------------
+# -E: the environment file is exported before the command runs.
+printf "T5VAR='env-worked'; export T5VAR\n" > "$WORK/env"
+out=$(DSH_NODE_RCP="$RCP" "$DSH" -r "$RSH" -n "$HOST" -E "$WORK/env" \
+	printenv T5VAR 2>&1 || true)
+printf '%s\n' "$out" | grep -q 'env-worked' || fail "-E: variable not exported: $out"
+
+# ---------------------------------------------------------------------------
+# -e and -E together: the sourced environment is visible to the exec'd script.
+cat > "$WORK/useenv.sh" <<'EOF'
+#!/bin/sh
+echo "SE=$T5VAR"
+EOF
+chmod +x "$WORK/useenv.sh"
+out=$(DSH_NODE_RCP="$RCP" "$DSH" -r "$RSH" -n "$HOST" -E "$WORK/env" \
+	-e "$WORK/useenv.sh" 2>&1)
+printf '%s\n' "$out" | grep -q 'SE=env-worked' || {
+	fail "-e+-E: sourced env not seen by the script: $out"; }
+
+# ---------------------------------------------------------------------------
+# A relative -e script whose name begins with '-' must be passed to the copy
+# program as "./-name" so it is not read as an option (and a ':' in a name is
+# likewise disarmed by the leading "./").  Run from $WORK so the name is
+# relative; "--" ends dsh's own option parsing.
+cp "$WORK/hello.sh" "$WORK/-dash.sh"
+: > "$WORK/copyargv"
+out=$(cd "$WORK" && DSH_NODE_RCP="$RCP" "$DSH" -r "$RSH" -n "$HOST" \
+	-e -- -dash.sh MARK extra 2>&1)
+printf '%s\n' "$out" | grep -q 'RAN marker=MARK n=2' || {
+	fail "-e relative '-' name: did not run: $out"; }
+grep -q -- './-dash.sh' "$WORK/copyargv" || {
+	fail "-e relative '-' name: not normalized to ./: $(cat "$WORK/copyargv")"; }
+
+# ---------------------------------------------------------------------------
+# DSH_ENVIRONMENT is the default environment file when -E is absent, and -E
+# overrides it.
+out=$(DSH_NODE_RCP="$RCP" DSH_ENVIRONMENT="$WORK/env" "$DSH" -r "$RSH" \
+	-n "$HOST" printenv T5VAR 2>&1 || true)
+printf '%s\n' "$out" | grep -q 'env-worked' || {
+	fail "DSH_ENVIRONMENT: variable not exported: $out"; }
+printf "T5VAR='from-flag'; export T5VAR\n" > "$WORK/env2"
+out=$(DSH_NODE_RCP="$RCP" DSH_ENVIRONMENT="$WORK/env" "$DSH" -r "$RSH" \
+	-n "$HOST" -E "$WORK/env2" printenv T5VAR 2>&1 || true)
+printf '%s\n' "$out" | grep -q 'from-flag' || {
+	fail "-E did not override DSH_ENVIRONMENT: $out"; }
+# -X filters DSH_ENVIRONMENT (a DSH_* variable): with -X it is ignored, so the
+# variable is unset on the target (printenv exits non-zero, prints nothing).
+out=$(DSH_NODE_RCP="$RCP" DSH_ENVIRONMENT="$WORK/env" "$DSH" -r "$RSH" \
+	-n "$HOST" -X printenv T5VAR 2>&1 || true)
+printf '%s\n' "$out" | grep -q 'env-worked' && {
+	fail "-X did not filter DSH_ENVIRONMENT: $out"; }
+
+# ---------------------------------------------------------------------------
+# A failed copy reports the failure, skips the command on that target, and the
+# run exits non-zero -- never a silent partial distribution.
+set +e
+out=$(DSH_NODE_RCP="$RCPFAIL" "$DSH" -r "$RSH" -n "$HOST" -e "$WORK/hello.sh" 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "failed copy: expected non-zero exit"
+printf '%s\n' "$out" | grep -q 'file copy failed' || {
+	fail "failed copy: missing diagnostic: $out"; }
+printf '%s\n' "$out" | grep -q 'RAN marker' && {
+	fail "failed copy: command ran anyway: $out"; }
+
+# ---------------------------------------------------------------------------
+# A stalled copy must be bounded by -t, not hang the worker, and must fail the
+# target.  Two shapes: a copy that keeps stderr open and sleeps, and one that
+# closes stderr first then sleeps (exercising the no-more-stderr reap path).
+# An outer `timeout` turns a regression (a hang) into a clean failure.
+TO=""
+command -v timeout >/dev/null 2>&1 && TO="timeout 30"
+for variant in open closed; do
+	HANG="$WORK/rcphang-$variant"
+	if [ "$variant" = closed ]; then
+		printf '#!/bin/sh\nexec 2>&-\nsleep 60\n' > "$HANG"
+	else
+		printf '#!/bin/sh\nsleep 60\n' > "$HANG"
+	fi
+	chmod +x "$HANG"
+	tc=0
+	set +e
+	out=$($TO env DSH_NODE_RCP="$HANG" "$DSH" -r "$RSH" -n "$HOST" -t 2 \
+		-e "$WORK/hello.sh" 2>&1)
+	rc=$?
+	set -e
+	[ "$rc" -ne 124 ] || fail "stalled copy ($variant): dsh hung past -t"
+	[ "$rc" -ne 0 ] || fail "stalled copy ($variant): expected non-zero exit"
+	printf '%s\n' "$out" | grep -q 'file copy failed' || {
+		fail "stalled copy ($variant): missing diagnostic: $out"; }
+	printf '%s\n' "$out" | grep -q 'RAN marker' && {
+		fail "stalled copy ($variant): command ran anyway: $out"; }
+done
+
+# ---------------------------------------------------------------------------
+# A copy program that exits successfully but leaves a descendant writing stderr
+# forever must not hang dsh: the copy program is reaped, the trailing drain is
+# bounded, and the copy is judged by the program's status (success), so the
+# command runs.  Guarded by an outer timeout to turn a hang into a failure.
+RCPDESC="$WORK/rcpdesc"
+cat > "$RCPDESC" <<EOF
+#!/bin/sh
+n=\$#; i=1; lf=; dest=
+for a in "\$@"; do
+	[ \$i -eq \$((n - 1)) ] && lf=\$a
+	[ \$i -eq \$n ] && dest=\$a
+	i=\$((i + 1))
+done
+echo "\${dest#*:}" >> "$WORK/copied"
+cp "\$lf" "\${dest#*:}"
+( while : ; do echo noise; done >&2 ) &	# descendant holding stderr open
+exit 0
+EOF
+chmod +x "$RCPDESC"
+set +e
+out=$($TO env DSH_NODE_RCP="$RCPDESC" "$DSH" -r "$RSH" -n "$HOST" \
+	-e "$WORK/hello.sh" MARK extra 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 124 ] || fail "descendant writer: dsh hung with no -t deadline"
+printf '%s\n' "$out" | grep -q 'RAN marker=MARK n=2' || {
+	fail "descendant writer: command did not run: $out"; }
+
+# ---------------------------------------------------------------------------
+# A missing -e script is a parse-time error, not a run.
+set +e
+out=$(DSH_NODE_RCP="$RCP" "$DSH" -r "$RSH" -n "$HOST" -e "$WORK/nope.sh" 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "-e missing file: expected failure"
+printf '%s\n' "$out" | grep -q 'not a readable regular file' || {
+	fail "-e missing file: wrong error: $out"; }
+
+# A missing -E file is likewise a parse-time error.
+set +e
+out=$(DSH_NODE_RCP="$RCP" "$DSH" -r "$RSH" -n "$HOST" -E "$WORK/nope.env" true 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "-E missing file: expected failure"
+printf '%s\n' "$out" | grep -q 'not a readable regular file' || {
+	fail "-E missing file: wrong error: $out"; }
+
+# -e or -E with no command is an error (command_list is required).
+set +e
+"$DSH" -r "$RSH" -n "$HOST" -e >/dev/null 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "-e with no command: expected failure"
+
+# ---------------------------------------------------------------------------
+# Copy-program resolution shape.  An rsync program (name contains rsync) gets
+# the perms-preserving, shell-carrying `-p -e' form; a plain scp/rcp does not.
+cp "$RCP" "$WORK/myrsync"
+: > "$WORK/copyargv"
+DSH_NODE_RCP="$WORK/myrsync" "$DSH" -r "$RSH" -n "$HOST" \
+	-e "$WORK/hello.sh" >/dev/null 2>&1 || true
+grep -q -- '-p -e ' "$WORK/copyargv" || {
+	fail "rsync shape: missing -p -e: $(cat "$WORK/copyargv")"; }
+
+cp "$RCP" "$WORK/myscp"
+: > "$WORK/copyargv"
+DSH_NODE_RCP="$WORK/myscp" "$DSH" -r "$RSH" -n "$HOST" \
+	-e "$WORK/hello.sh" >/dev/null 2>&1 || true
+if grep -q -- '-p -e ' "$WORK/copyargv"; then
+	fail "scp shape: should not carry rsync's -p -e: $(cat "$WORK/copyargv")"
+fi
+
+# ---------------------------------------------------------------------------
+# -v verify + -e: the copy must run on the real pass only, not the ping probe.
+: > "$WORK/copyargv"
+DSH_NODE_RCP="$RCP" "$DSH" -r "$RSH" -n "$HOST" -v \
+	-e "$WORK/hello.sh" >/dev/null 2>&1 || true
+c=$(grep -c '^ARGV:' "$WORK/copyargv")
+[ "$c" -eq 1 ] || fail "-v: copy ran $c times (expected exactly 1)"
+
+# ---------------------------------------------------------------------------
+# -q reports the copy program: the auto default when unset, the value when set.
+cfg=$("$DSH" -q 2>/dev/null)
+printf '%s\n' "$cfg" | grep -q 'DSH_NODE_RCP.*auto' || {
+	fail "-q: auto copy default not shown: $cfg"; }
+cfg=$(DSH_NODE_RCP=/usr/bin/scp "$DSH" -q 2>/dev/null)
+printf '%s\n' "$cfg" | grep -q 'DSH_NODE_RCP): */usr/bin/scp' || {
+	fail "-q: DSH_NODE_RCP value not shown: $cfg"; }
+
+echo "dsh-dsm-filedist: OK"

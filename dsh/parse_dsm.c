@@ -150,6 +150,174 @@ join_comma(char *base, const char *add)
 	return m;
 }
 
+/* Return strdup("a b"): two words joined by a single space.  Used to pass the
+ * remote shell plus its node options to rsync as one -e argument. */
+static char *
+join_space(const char *a, const char *b)
+{
+	size_t	 n = strlen(a) + 1 + strlen(b) + 1;
+	char	*m;
+
+	if ((m = (char *)malloc(n)) == NULL)
+	{
+		perror("malloc");
+		exit(1);
+	}
+	snprintf(m, n, "%s %s", a, b);
+	return m;
+}
+
+/*
+ * Normalize a local source path for a copy program (scp/rcp/rsync): a relative
+ * path is prefixed with "./" so a leading '-' is not taken as an option and a
+ * ':' is not taken as a remote host:path separator (the "./" puts a slash
+ * before any colon, which scp/rsync read as a local path).  An absolute path is
+ * already safe on both counts.  Returns a malloc'd string; exits on OOM.
+ */
+static char *
+local_src_path(const char *path)
+{
+	char	*p;
+	size_t	 n;
+
+	if (path[0] == '/')
+	{
+		if ((p = strdup(path)) == (char *)NULL)
+		{
+			perror("strdup");
+			exit(1);
+		}
+		return p;
+	}
+	n = strlen(path) + 3;			/* "./" + path + NUL */
+	if ((p = (char *)malloc(n)) == (char *)NULL)
+	{
+		perror("malloc");
+		exit(1);
+	}
+	snprintf(p, n, "./%s", path);
+	return p;
+}
+
+/*
+ * Look up a program on the running user's PATH, the way execvp() will at copy
+ * time.  A name containing '/' is taken as a path and returned verbatim if it
+ * is executable; a bare name is searched through each PATH element (an empty
+ * element meaning the current directory, as the shell does).  Returns a
+ * malloc'd string the caller frees, or NULL if nothing executable was found.
+ * This runs in dsh's own process, so getenv("PATH") is the user's PATH -- the
+ * same environment execvp() resolves against -- and both an absolute
+ * DSH_NODE_RCP (e.g. /usr/bin/scp) and a bare one (scp) resolve consistently.
+ */
+static char *
+find_on_path(const char *name)
+{
+	const char	*path, *seg, *colon;
+	char		*found = (char *)NULL;
+
+	if (strchr(name, '/') != (char *)NULL)
+		return (access(name, X_OK) == 0) ? strdup(name) : (char *)NULL;
+
+	if ((path = getenv("PATH")) == (const char *)NULL)
+		path = "/usr/bin:/bin";		/* unset only: a sane default */
+
+	/* Walk PATH preserving empty elements -- an empty element means the current
+	 * directory, which is what execvp() will search at copy time, so a bare
+	 * name resolves here the same way it will there (strtok_r would drop them). */
+	for (seg = path; ; seg = colon + 1)
+	{
+		char	cand[4096];
+		size_t	seglen;
+		int	w;
+
+		colon = strchr(seg, ':');
+		seglen = colon ? (size_t)(colon - seg) : strlen(seg);
+
+		if (seglen == 0)
+			w = snprintf(cand, sizeof(cand), "./%s", name);
+		else
+			w = snprintf(cand, sizeof(cand), "%.*s/%s",
+			    (int)seglen, seg, name);
+
+		if (w > 0 && (size_t)w < sizeof(cand))
+		{
+			struct stat	st;
+
+			/* A regular, executable file -- not a directory named like the
+			 * program (which has the search bit and would pass X_OK, then
+			 * fail at exec and never fall through to the real one). */
+			if (stat(cand, &st) == 0 && S_ISREG(st.st_mode)
+			    && access(cand, X_OK) == 0)
+			{
+				found = strdup(cand);
+				break;
+			}
+		}
+		if (colon == (const char *)NULL)
+			break;
+	}
+	return found;
+}
+
+/*
+ * Build an unpredictable /tmp path for a shipped -e/-E file, one per call.  The
+ * random part is 8 bytes from the kernel CSPRNG, hex-encoded.  These names
+ * become files we chmod +x and exec on each target, so they must be
+ * unpredictable: we read /dev/urandom in full (retrying short/interrupted
+ * reads) and FAIL CLOSED if it cannot be read, rather than fall back to a
+ * guessable time+pid name an attacker could pre-create as a symlink in a shared
+ * /tmp -- which would also hand -e and -E the same name within one second and
+ * let one overwrite the other.  Exits on failure (matching this file's other
+ * allocation sites); never returns NULL.
+ *
+ * The name is "/tmp/yadsh.<pid>.<hex>": a distinctive, greppable prefix so the
+ * files left behind on each target (dsh does not remove them, as IBM dsh does
+ * not) are plainly this tool's and not confused with any other /tmp file; the
+ * pid ties a file back to the invocation that shipped it.
+ */
+static char *
+mk_remote_tmp(void)
+{
+	unsigned char	 r[8];
+	char		 hex[17], buf[64];
+	char		*p;
+	int		 i, fd;
+	size_t		 off = 0;
+
+	if ((fd = open("/dev/urandom", O_RDONLY)) < 0)
+	{
+		print_error("-e/-E: cannot open /dev/urandom for a secure temp "
+		    "name: %s\n", strerror(errno));
+		exit(1);
+	}
+	while (off < sizeof(r))
+	{
+		ssize_t	n = read(fd, r + off, sizeof(r) - off);
+
+		if (n > 0)
+			off += (size_t)n;
+		else if (n < 0 && errno == EINTR)
+			continue;
+		else
+		{
+			print_error("-e/-E: short read from /dev/urandom\n");
+			close(fd);
+			exit(1);
+		}
+	}
+	close(fd);
+
+	for (i = 0; i < 8; i++)
+		snprintf(hex + i * 2, 3, "%02x", r[i]);
+	snprintf(buf, sizeof(buf), "/tmp/yadsh.%ld.%s", (long)getpid(), hex);
+	if ((p = strdup(buf)) == (char *)NULL)
+	{
+		perror("strdup");
+		exit(1);
+	}
+	return p;
+}
+
 /*
  * A growable comma-separated string of target names.  sb_add() appends one
  * name, inserting the separating comma as needed.
@@ -472,6 +640,13 @@ show_config(const char *rsh, int fanout, int timeout, const char *syntax,
 {
 	printf("dsh.dsm configuration:\n");
 	printf("  remote shell (-r/DSH_NODE_RSH):   %s\n", rsh);
+	{
+		const char	*rcp = env_get("DSH_NODE_RCP");
+
+		printf("  remote copy (DSH_NODE_RCP):       %s\n",
+		    (rcp != NULL && *rcp != '\0')
+		    ? rcp : "(auto: rsync, else scp/rcp)");
+	}
 	printf("  fanout (-f/DSH_FANOUT):           %d\n", fanout);
 	if (timeout > 0)
 		printf("  timeout (-t/DSH_TIMEOUT):         %d s\n", timeout);
@@ -509,11 +684,16 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	char		*Fflag = NULL;	/* -F output dir */
 	char		*logflag = NULL;	/* --log file */
 	int		 Lflag = 0;	/* -L: do not export locale */
+	int		 eflag = 0;	/* -e: command_list is a local script (T5) */
+	char		*Eflag = NULL;	/* -E: local environment file (T5) */
 
 	/* Resolved settings (env defaults, then flag overrides). */
 	char		*rsh, *node_opts, *dsh_path, *syntax;
 	char		*ngpath, *node_list_env, *envp;
 	int		 csh;		/* 1 => csh syntax, 0 => sh/ksh syntax */
+	char		*remote_script = NULL;	/* -e: random /tmp path (T5) */
+	char		*remote_env = NULL;	/* -E: random /tmp path (T5) */
+	char		*env_file = NULL;	/* -E arg, else DSH_ENVIRONMENT (T5) */
 
 #if defined(RLIMIT_NOFILE)
 	struct rlimit	 rl;
@@ -542,13 +722,15 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		{ "trace",        no_argument,       NULL, 'T' },
 		{ "notify",       no_argument,       NULL, 'i' },
 		{ "no-locale",    no_argument,       NULL, 'L' },
+		{ "execute",      no_argument,       NULL, 'e' },
+		{ "environment",  required_argument, NULL, 'E' },
 		{ "log",          required_argument, NULL, OPT_LOG },
 		{ NULL,           0,                 NULL,  0  }
 	};
 #endif
 	/* Leading '+': stop at the first non-option so the remote command's own
 	 * flags (e.g. `dsh.dsm -n h1 ls -l') are not parsed as dsh options. */
-	static const char optstring[] = "+acC:F:f:hil:mn:N:o:qr:sS:t:TvVzLQX::";
+	static const char optstring[] = "+acC:E:eF:f:hil:mn:N:o:qr:sS:t:TvVzLQX::";
 
 	while ((ch =
 #if defined(HAVE_GETOPT_LONG)
@@ -625,6 +807,13 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				break;
 			case 'L':
 				Lflag = 1;
+				break;
+			case 'e':
+				eflag = 1;	/* command_list is a local script */
+				break;
+			case 'E':
+				free(Eflag);
+				Eflag = strdup(optarg);	/* local env file */
 				break;
 			case OPT_LOG:
 				free(logflag);
@@ -971,12 +1160,207 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		free(tmp);
 	}
 
+	/*
+	 * T5 file distribution (-e local script, -E environment file).  Resolve
+	 * the copy program, generate the random remote paths, and build the
+	 * copy-command prefix the engine runs per target.  Done before argv is
+	 * advanced, so argv[optind] is still the -e script name.
+	 */
+	/* -E names the environment file; absent it, DSH_ENVIRONMENT is the default
+	 * (honoring -X, which filters DSH_* variables). */
+	if (Eflag != NULL)
+		env_file = Eflag;
+	else if ((envp = env_get("DSH_ENVIRONMENT")) != NULL && *envp != '\0')
+		env_file = envp;
+
+	if (eflag || env_file != NULL)
+	{
+		char	*rcp_env = env_get("DSH_NODE_RCP");
+		char	*copy_prog;
+		int	 copy_rsync;
+
+		/* -e names a local script, so a command is mandatory.  -E and
+		 * DSH_ENVIRONMENT may instead accompany an interactive session. */
+		if (eflag && optind >= argc)
+		{
+			print_error("-e requires a command (the script name)\n");
+			exit(1);
+		}
+
+		/*
+		 * Copy program: an explicit DSH_NODE_RCP wins (full path or a bare
+		 * name -- execvp resolves either at copy time); else prefer rsync
+		 * on the user's PATH; else the [rs]cp that pairs with the shell
+		 * (ssh -> scp, otherwise rcp), then the other.  None found is a
+		 * hard error rather than a silent skip.
+		 */
+		if (rcp_env != NULL && *rcp_env != '\0')
+		{
+			if ((copy_prog = strdup(rcp_env)) == (char *)NULL)
+			{
+				perror("strdup");
+				exit(1);
+			}
+		}
+		else if ((copy_prog = find_on_path("rsync")) == (char *)NULL)
+		{
+			const char	*first = (strstr(rsh, "ssh") != NULL)
+					       ? "scp" : "rcp";
+			const char	*second = (strcmp(first, "scp") == 0)
+					        ? "rcp" : "scp";
+
+			if ((copy_prog = find_on_path(first)) == (char *)NULL)
+				copy_prog = find_on_path(second);
+			if (copy_prog == (char *)NULL)
+			{
+				print_error("%s: no remote copy program found; set "
+				    "DSH_NODE_RCP or install rsync/scp/rcp\n",
+				    eflag ? "-e" : "-E");
+				exit(1);
+			}
+		}
+		/* "path contains rsync" (IBM): true for /usr/bin/rsync or a bare
+		 * rsync; selects the perms-preserving, -e-carrying invocation. */
+		copy_rsync = (strstr(copy_prog, "rsync") != NULL);
+
+		push_copy_argv(inv, copy_prog);
+		if (copy_rsync)
+		{
+			/* rsync -p (preserve mode) -e "<shell> <opts>": the remote
+			 * shell and its node options ride inside rsync's own -e. */
+			push_copy_argv(inv, "-p");
+			push_copy_argv(inv, "-e");
+			if (node_opts != NULL && *node_opts != '\0')
+			{
+				char	*e = join_space(rsh, node_opts);
+
+				push_copy_argv(inv, e);
+				free(e);
+			}
+			else
+				push_copy_argv(inv, rsh);
+		}
+		else if (node_opts != NULL && *node_opts != '\0')
+		{
+			/* scp/rcp: node options become the copy program's own args
+			 * (the user ensures they suit it; a differing port flag,
+			 * scp -P vs ssh -p, is the known wrinkle). */
+			char	*copy, *t, *save;
+
+			if ((copy = strdup(node_opts)) == (char *)NULL)
+			{
+				perror("strdup");
+				exit(1);
+			}
+			for (t = strtok_r(copy, " \t", &save); t != (char *)NULL;
+			     t = strtok_r((char *)NULL, " \t", &save))
+				push_copy_argv(inv, t);
+			free(copy);
+		}
+		free(copy_prog);
+
+		if (lflag != NULL
+		    && (inv->copy_user = strdup(lflag)) == (char *)NULL)
+		{
+			perror("strdup");
+			exit(1);
+		}
+
+		if (eflag)
+		{
+			struct stat	 st;
+			const char	*script = argv[optind];
+
+			if (stat(script, &st) != 0 || !S_ISREG(st.st_mode))
+			{
+				print_error("-e %s: not a readable regular file: "
+				    "%s\n", script, strerror(errno));
+				exit(1);
+			}
+			inv->copy[inv->ncopy].local = local_src_path(script);
+			inv->copy[inv->ncopy].remote = mk_remote_tmp();
+			remote_script = inv->copy[inv->ncopy].remote;
+			inv->ncopy++;
+		}
+		if (env_file != NULL)
+		{
+			struct stat	 st;
+			const char	*lbl = (Eflag != NULL)
+					     ? "-E" : "DSH_ENVIRONMENT";
+
+			if (stat(env_file, &st) != 0 || !S_ISREG(st.st_mode))
+			{
+				print_error("%s %s: not a readable regular file: "
+				    "%s\n", lbl, env_file, strerror(errno));
+				exit(1);
+			}
+			inv->copy[inv->ncopy].local = local_src_path(env_file);
+			inv->copy[inv->ncopy].remote = mk_remote_tmp();
+			remote_env = inv->copy[inv->ncopy].remote;
+			inv->ncopy++;
+		}
+	}
+
 	argc -= optind;
 	argv += optind;
-	for (i = 0; i < argc; i++)
-		push_remote_argv(inv, argv[i]);
-	inv->remote_cmdv = &inv->remote_argv[inv->remote_argc - argc];
-	inv->cmd_argc = argc;
+
+	/*
+	 * -E: source the shipped environment file as the last setup word, so its
+	 * definitions override the locale and PATH words above (and, per IBM, the
+	 * DSH_ENVIRONMENT file).  csh/tcsh use `source', the Bourne family `.'.
+	 */
+	if (env_file != NULL)
+	{
+		const char	*dot = csh ? "source " : ". ";
+		char		*q = shell_squote(remote_env);
+		char		*w;
+		size_t		 n;
+
+		n = strlen(dot) + strlen(q) + 2;	/* trailing ';' + NUL */
+		if ((w = (char *)malloc(n)) == (char *)NULL)
+		{
+			perror("malloc");
+			exit(1);
+		}
+		snprintf(w, n, "%s%s;", dot, q);
+		push_remote_argv(inv, w);
+		free(w);
+		free(q);
+	}
+
+	/*
+	 * Command words.  With -e the local script name (argv[0]) is not sent:
+	 * the remote command becomes `chmod +x <tmp> && exec <tmp> [args]' so the
+	 * copied file runs honoring its own shebang (or executes as a binary),
+	 * with its mode made executable regardless of what the copy preserved --
+	 * all in one remote shell line, no extra round trip.  Without -e the words
+	 * are the command as given.
+	 */
+	{
+		int	cmd_start = inv->remote_argc;
+
+		if (eflag)
+		{
+			char	*q = shell_squote(remote_script);
+
+			push_remote_argv(inv, "chmod");
+			push_remote_argv(inv, "+x");
+			push_remote_argv(inv, q);
+			push_remote_argv(inv, "&&");
+			push_remote_argv(inv, "exec");
+			push_remote_argv(inv, q);
+			free(q);
+			for (i = 1; i < argc; i++)	/* skip argv[0] = script */
+				push_remote_argv(inv, argv[i]);
+		}
+		else
+		{
+			for (i = 0; i < argc; i++)
+				push_remote_argv(inv, argv[i]);
+		}
+		inv->remote_cmdv = &inv->remote_argv[cmd_start];
+		inv->cmd_argc = inv->remote_argc - cmd_start;
+	}
 
 	debug_msg("remote_argv = ");
 	for (i = 0; i < inv->remote_argc; i++)
@@ -996,6 +1380,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	free(Cflag);
 	free(Fflag);		/* NULL once transferred to inv->output_path */
 	free(logflag);		/* NULL once transferred to inv->log_path */
+	free(Eflag);
 	free(env_keep);
 	env_keep = NULL;
 }

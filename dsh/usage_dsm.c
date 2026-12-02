@@ -39,7 +39,8 @@ usage(char *program)
 	printf("           [-f fanout] [-t timeout] [-s] [-v] [-z] [-c]\n");
 	printf("           [-Q] [-F output_dir] [--log file] [-m] [-T] [-L]\n");
 	printf("           [-l user] [-o \"node_options\"] [-r node_remote_shell]\n");
-	printf("           [-S csh|tcsh|sh|ksh] [-X [env_list]] [command]\n");
+	printf("           [-S csh|tcsh|sh|ksh] [-X [env_list]]\n");
+	printf("           [-e] [-E environment_file] [command]\n");
 
 	free(prog);
 	prog = (char *)NULL;

@@ -24,7 +24,7 @@
 .\"  SUCH DAMAGE.
 .\"
 .\"
-.Dd November 25, 2026
+.Dd December 2, 2026
 .Dt DSH.DSM 1
 .Os "dsh.dsm (@VERSION@)"
 .Sh NAME
@@ -56,6 +56,8 @@
 .Op Fl r Ar node_remote_shell
 .Op Fl S Ar csh|tcsh|sh|ksh
 .Op Fl X Op Ar env_list
+.Op Fl e
+.Op Fl E Ar environment_file
 .Op command
 .Sh DESCRIPTION
 .Nm
@@ -235,10 +237,47 @@ group path, node-list source) and exit.
 Display version information and exit.
 .It Fl h
 Display usage information and exit.
+.It Fl e , Fl Fl execute
+Treat
+.Ar command
+as the name of a local script (followed by its arguments) rather than a command
+to run directly.  The script file is copied to a random path in
+.Pa /tmp
+on each target and run there with the given arguments.  The copied file is made
+executable and run so it honors its own interpreter line
+.Pq Li #! ,
+so a shell script, a
+.Xr perl 1
+or
+.Xr python 1
+script, or a compiled binary all work.  The copy is performed by a real copy
+program (see
+.Ev DSH_NODE_RCP ) ,
+so binaries are transferred intact.  A target whose copy fails is reported and
+skipped; its command is not run, and it counts toward the exit status.
+.It Fl E Ar environment_file , Fl Fl environment Ar environment_file
+Copy the local
+.Ar environment_file
+to each target and apply its definitions to the remote shell before the command
+runs: a file of
+.Ic VAR=value ; export VAR
+lines for the Bourne family, or
+.Ic setenv VAR value
+lines under
+.Fl S Ar csh Ns / Ns Ar tcsh .
+It is sourced after the locale and
+.Ev DSH_PATH
+setup, so its settings win, and it overrides
+.Ev DSH_ENVIRONMENT .
+May be combined with
+.Fl e ;
+the sourced environment is visible to the script.
 .It Op Ar command
 The command to run on each target.  With no command,
 .Nm
-enters interactive mode.
+enters interactive mode.  A command is required with
+.Fl e ,
+whose command is the script name.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width Ds
@@ -257,6 +296,46 @@ The remote shell command for node targets.  Overridden by
 .It Ev DSH_NODE_OPTS
 Options for the remote shell command.  Overridden by
 .Fl o .
+.It Ev DSH_NODE_RCP
+The remote copy program used by
+.Fl e
+and
+.Fl E
+to ship files to node targets.  It may be an absolute path
+.Pq Pa /usr/bin/scp
+or a bare name resolved on the invoking user's
+.Ev PATH
+.Pq Ic scp .
+If a path contains
+.Ic rsync ,
+.Nm
+invokes it in rsync form
+.Pq Ic rsync -p -e Dq Ar shell ... ,
+preserving the file mode; otherwise it is called like
+.Xr scp 1 / Ns Xr rcp 1
+.Pq Ic prog Ar options file Ar host : Ns Ar path .
+If unset,
+.Nm
+uses
+.Ic rsync
+when it is on the
+.Ev PATH ,
+otherwise the
+.Xr scp 1 Ns / Ns Xr rcp 1
+that pairs with the remote shell; if none is found,
+.Fl e Ns / Ns Fl E
+is an error.
+.It Ev DSH_DEVICE_RCP
+The remote copy program for device targets.  Device targets are not yet
+implemented (see
+.Sx COMPATIBILITY ) ,
+so this variable is currently unused.
+.It Ev DSH_ENVIRONMENT
+A file of environment definitions exported to each target before the command
+runs, like
+.Fl E
+but as a default.  Overridden by
+.Fl E .
 .It Ev DSH_FANOUT
 The default fanout.  Overridden by
 .Fl f .
@@ -314,6 +393,18 @@ syntax on the remote side:
 .Bd -literal -offset indent
 $ DSH_NODE_LIST=~/nodes dsh.dsm -S sh uname -a
 .Ed
+.Pp
+Run a local script on each node, passing it arguments (it is copied to
+.Pa /tmp
+on each target and run there):
+.Bd -literal -offset indent
+$ dsh.dsm -n node1,node2 -e ./patch-check.sh --quick
+.Ed
+.Pp
+Export a local environment file before the command, forcing a copy program:
+.Bd -literal -offset indent
+$ DSH_NODE_RCP=rsync dsh.dsm -a -E ./build.env make -C /src
+.Ed
 .Sh COMPATIBILITY
 .Nm
 follows the node-side grammar of the IBM AIX DSM
@@ -328,11 +419,22 @@ The context selector
 .Fl C
 is reserved for pluggable context modules (planned): it is accepted but
 currently reports that contexts are not yet available.
+.Pp
 Local-script execution
 .Pq Fl e
 and environment-file export
 .Pq Fl E
-are likewise planned and not yet implemented.
+ship files to node targets with the node copy program
+.Pq Ev DSH_NODE_RCP .
+Device targets, and so
+.Ev DSH_DEVICE_RCP ,
+are not implemented.  As with IBM
+.Nm ,
+the files copied to
+.Pa /tmp
+are not removed from the targets afterward; they are given a distinctive
+.Pa /tmp/yadsh.*
+name so they are easy to identify and clean up.
 .Sh COPYRIGHT
 Copyright \(co 2004-2024 Larry Lile <lile@users.sourceforge.net>
 .br

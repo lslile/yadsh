@@ -96,6 +96,238 @@ next_target(void)
 }
 
 /*
+ * T5 file distribution: copy one local file to this target before the command
+ * runs, using the resolved copy program (inv->copy_argv prefix) and the
+ * destination [user@]host:remote.  Returns 0 on success, -1 on any failure (the
+ * caller then skips the command for this target).  Runs concurrently in a
+ * worker thread, so the argv is built before fork() and the child uses only
+ * async-signal-safe calls before execvp (mirroring proc_spawn).  The copy's
+ * stdout is discarded; up to errsz-1 bytes of its stderr are captured into
+ * errbuf for the caller's diagnostic, and the rest is drained so the child
+ * never blocks on a full pipe.  execvp resolves copy_argv[0] whether it is an
+ * absolute path or a bare name on the running user's PATH.
+ */
+static int
+run_one_copy(const struct invocation *inv, const char *host, const char *local,
+    const char *remote, char *errbuf, size_t errsz)
+{
+	char	**av;
+	char	 *dest;
+	size_t	  dn, i;
+	pid_t	  pid;
+	int	  status = 0, perr[2];
+
+	errbuf[0] = '\0';
+
+	/* dest = [user@]host:remote */
+	dn = (inv->copy_user ? strlen(inv->copy_user) + 1 : 0)
+	    + strlen(host) + 1 + strlen(remote) + 1;
+	if ((dest = (char *)malloc(dn)) == (char *)NULL)
+		return -1;
+	if (inv->copy_user)
+		snprintf(dest, dn, "%s@%s:%s", inv->copy_user, host, remote);
+	else
+		snprintf(dest, dn, "%s:%s", host, remote);
+
+	/* av = copy prefix + local file + destination + NULL */
+	if ((av = (char **)malloc((inv->copy_argc + 3) * sizeof(*av)))
+	    == (char **)NULL)
+	{
+		free(dest);
+		return -1;
+	}
+	for (i = 0; i < (size_t)inv->copy_argc; i++)
+		av[i] = inv->copy_argv[i];
+	av[inv->copy_argc]     = (char *)local;
+	av[inv->copy_argc + 1] = dest;
+	av[inv->copy_argc + 2] = (char *)NULL;
+
+	if (pipe2(perr, O_CLOEXEC) != 0)
+		perr[0] = perr[1] = -1;		/* no capture; run anyway */
+
+	if ((pid = fork()) < 0)
+	{
+		if (perr[0] >= 0)
+			close(perr[0]);
+		if (perr[1] >= 0)
+			close(perr[1]);
+		free(av);
+		free(dest);
+		return -1;
+	}
+	if (pid == 0)
+	{
+		/* Child: async-signal-safe only, as in proc_spawn.  stdin/stdout to
+		 * /dev/null; stderr to the capture pipe (perr[1] is O_CLOEXEC, so the
+		 * dup2'd copy -- not close-on-exec -- is what survives).  As elsewhere
+		 * in dsh (see proc_spawn), this assumes the standard fds are open at
+		 * startup; it does not re-plumb a process launched with 0/1/2 closed. */
+		int	dn2 = open("/dev/null", O_RDWR);
+
+		if (dn2 >= 0)
+		{
+			dup2(dn2, STDIN_FILENO);
+			dup2(dn2, STDOUT_FILENO);
+		}
+		if (perr[1] >= 0)
+			dup2(perr[1], STDERR_FILENO);
+		else if (dn2 >= 0)
+			dup2(dn2, STDERR_FILENO);
+		if (dn2 > STDERR_FILENO)
+			close(dn2);
+		execvp(av[0], av);
+		_exit(127);
+	}
+
+	/* Parent.  Drain the copy's stderr on POLL_TICK_MS ticks while honoring the
+	 * per-command deadline (g_timeout) and a SIGINT/SIGQUIT, so a stalled copy
+	 * (e.g. ssh waiting on a prompt) cannot hang -t or block Ctrl-C the way a
+	 * bare blocking read/waitpid would.  Only the first errsz-1 stderr bytes are
+	 * kept; the rest are drained so the child never blocks on a full pipe. */
+	if (perr[1] >= 0)
+		close(perr[1]);
+	{
+		size_t	off = 0;
+		time_t	deadline = (g_timeout > 0) ? time(NULL) + g_timeout : 0;
+		time_t	drain_deadline = 0;	/* set once the copy program is reaped */
+		int	killed = 0;
+
+		/* One loop drains stderr and reaps, always on POLL_TICK_MS ticks and
+		 * never a bare blocking wait.  The copy PROGRAM is reaped as soon as it
+		 * exits; a descendant that inherits stderr and keeps writing cannot hold
+		 * the worker, because once the program is reaped the trailing drain is
+		 * bounded (drain_deadline).  A copy that closes stderr then hangs, or a
+		 * pipe2() that failed so there is nothing to drain, still honors the
+		 * deadline and `signaled`. */
+		for (;;)
+		{
+			struct pollfd	p;
+			int		pr;
+			ssize_t		n;
+			char		tmp[256];
+
+			if (signaled)
+			{
+				killed = 1;	/* user abort */
+				break;
+			}
+			if (deadline && time(NULL) >= deadline)
+			{
+				killed = 2;	/* timed out */
+				break;
+			}
+
+			/* Reap the copy program itself (never a descendant). */
+			if (pid != 0)
+			{
+				pid_t	w = waitpid(pid, &status, WNOHANG);
+
+				if (w == pid)
+				{
+					pid = 0;
+					drain_deadline = time(NULL) + 1;
+				}
+				else if (w < 0 && errno != EINTR)
+					break;		/* cannot reap: fail (pid != 0) */
+			}
+
+			/* Finished: program reaped and either stderr is closed or the brief
+			 * post-exit drain window has elapsed (so a still-writing descendant
+			 * cannot keep us here). */
+			if (pid == 0 && (perr[0] < 0 ||
+			    (drain_deadline && time(NULL) >= drain_deadline)))
+				break;
+
+			if (perr[0] < 0)
+			{
+				/* Nothing to drain and the program still running: tick. */
+				poll((struct pollfd *)NULL, (nfds_t)0, POLL_TICK_MS);
+				continue;
+			}
+
+			p.fd = perr[0];
+			p.events = POLLIN;
+			pr = poll(&p, (nfds_t)1, POLL_TICK_MS);
+			if (pr < 0)
+			{
+				if (errno == EINTR)
+					continue;
+				close(perr[0]);	/* poll error: stop draining */
+				perr[0] = -1;
+				continue;
+			}
+			if (pr == 0)
+				continue;	/* tick: recheck signal/deadline/exit above */
+			n = read(perr[0], tmp, sizeof(tmp));
+			if (n > 0)
+			{
+				if (off < errsz - 1)
+				{
+					size_t	room = errsz - 1 - off;
+					size_t	cp = ((size_t)n < room) ? (size_t)n : room;
+
+					memcpy(errbuf + off, tmp, cp);
+					off += cp;
+				}
+				/* else keep draining */
+			}
+			else if (n < 0 && errno == EINTR)
+				continue;
+			else
+			{
+				close(perr[0]);	/* EOF or read error */
+				perr[0] = -1;
+			}
+		}
+
+		errbuf[off] = '\0';
+		while (off > 0 && (errbuf[off - 1] == '\n' || errbuf[off - 1] == '\r'))
+			errbuf[--off] = '\0';
+		if (perr[0] >= 0)
+		{
+			close(perr[0]);
+			perr[0] = -1;
+		}
+
+		/* A copy program still running here was killed (signal/timeout) or
+		 * could not be reaped: stop it if still alive and fail the target.
+		 * kill() is guarded by pid != 0 so it can never hit the process group;
+		 * if pid == 0 the program was reaped and `status` is judged below. */
+		if (pid != 0)
+		{
+			if (killed)
+			{
+				int	g;
+
+				kill(pid, SIGTERM);
+				for (g = 0; g < 40 && pid != 0; g++)
+				{
+					if (waitpid(pid, &status, WNOHANG) == pid)
+					{
+						pid = 0;
+						break;
+					}
+					poll((struct pollfd *)NULL, (nfds_t)0, 50);
+				}
+				if (pid != 0)
+				{
+					kill(pid, SIGKILL);
+					while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+						;
+				}
+			}
+			free(av);
+			free(dest);
+			return -1;
+		}
+	}
+
+	free(av);
+	free(dest);
+	return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+
+/*
  * Build this target's argv from the shared template, filling the single NULL
  * slot with the hostname.  Each worker needs its own copy because the runs are
  * concurrent; the strings themselves are shared read-only.
@@ -177,6 +409,42 @@ run_target(struct member *m)
 	int			 killed = 0, io_fail = 0;
 
 	name = (strcmp(inv->hn_method, "reliable") == 0) ? m->reliable : m->name;
+
+	/*
+	 * T5: ship the -e/-E local files to this target before the command runs.
+	 * Only on the real run -- the quiet -v probe runs ping, not the command,
+	 * so g_quiet gates the copy off it.  A failed copy counts the target as
+	 * failed and skips the command (never a silent partial distribution); an
+	 * interrupt mid-copy just abandons the target without marking it down.
+	 */
+	if (!g_quiet && inv->ncopy > 0)
+	{
+		char	cerr[256];
+		int	ci;
+
+		for (ci = 0; ci < inv->ncopy; ci++)
+		{
+			if (signaled)
+				return;		/* run aborting: leave this target */
+			if (run_one_copy(inv, name, inv->copy[ci].local,
+			    inv->copy[ci].remote, cerr, sizeof(cerr)) != 0)
+			{
+				/* A copy killed by a user abort is not a target
+				 * failure: leave it uncounted and unmarked, as the
+				 * command path does for a signaled run. */
+				if (signaled)
+					return;
+				pthread_mutex_lock(&out_mtx);
+				fprintf(stderr, "dsh: %s: file copy failed%s%s\n",
+				    name, cerr[0] ? ": " : "", cerr);
+				g_rc++;
+				pthread_mutex_unlock(&out_mtx);
+				if (m->responding)
+					m->responding = 0;
+				return;
+			}
+		}
+	}
 
 	memset(&proc, 0, sizeof(proc));
 	proc.member = m;
