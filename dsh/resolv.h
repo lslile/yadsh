@@ -29,6 +29,13 @@
 #ifndef _resolv_h
 #define _resolv_h
 
+/*
+ * The NIS (yp) domain from the PSSP `-Y domain' flag, or NULL.  Defined in
+ * resolv.c (so it links into every dialect) and set only by the PSSP parser;
+ * resolv_netgroup() consults it to pick the foreign-domain yp path.
+ */
+extern char *__ypdomain;
+
 char *resolv_host(char *);
 char **resolv_netgroup(char *);
 

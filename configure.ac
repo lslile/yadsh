@@ -327,6 +327,25 @@ AC_CACHE_CHECK([for glibc], [dsh_cv_glibc],
      [dsh_cv_glibc=yes], [dsh_cv_glibc=no])])
 AM_CONDITIONAL([NETGROUP_STUB_TEST], [test "x$dsh_cv_glibc" = xyes])
 
+dnl Optional NIS/yp client support for `dsh.pssp -Y domain'.  Resolving a
+dnl netgroup in a foreign NIS domain uses yp_match() from the NIS client
+dnl library: present on EL8 and the BSDs, dropped on EL9/10.  When it is absent
+dnl the build still succeeds; a -Y to a non-default domain then fails cleanly at
+dnl runtime, and the default-domain netgroup path (getnetgrent) is unaffected.
+have_yp=no
+AC_CHECK_HEADERS([rpcsvc/ypclnt.h],
+  [AC_SEARCH_LIBS([yp_match], [nsl], [have_yp=yes])],
+  [], [AC_INCLUDES_DEFAULT])
+AS_IF([test "x$have_yp" = xyes],
+  [AC_DEFINE([HAVE_YP], [1],
+     [Define if NIS/yp client support (rpcsvc/ypclnt.h + yp_match) is available.])])
+
+dnl The foreign-domain routing test (tests/netgroup_yp.c) stubs yp_match(),
+dnl getdomainname() and the netgroup calls by ELF symbol interposition, so it
+dnl needs both glibc and the yp path compiled in.
+AM_CONDITIONAL([NETGROUP_YP_TEST],
+  [test "x$dsh_cv_glibc" = xyes && test "x$have_yp" = xyes])
+
 AC_EXEEXT
 AC_CONFIG_FILES([Makefile dsh/Makefile dshbak/Makefile contrib/Makefile tests/Makefile dsh.spec])
 AC_OUTPUT

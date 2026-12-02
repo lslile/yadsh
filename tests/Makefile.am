@@ -30,8 +30,12 @@ AM_TESTS_ENVIRONMENT = \
 # (NETGROUP_STUB_TEST): the stub matches glibc's setnetgrent() prototype and
 # needs ELF symbol interposition; the BSDs differ.  The resolv.c fix builds
 # everywhere regardless.
+# Defined unconditionally so each test's conditional can use '+=' (automake
+# treats the conditions as independent, even though YP implies STUB).
+check_PROGRAMS =
+
 if NETGROUP_STUB_TEST
-check_PROGRAMS = netgroup_null
+check_PROGRAMS += netgroup_null
 netgroup_null_SOURCES = netgroup_null.c $(top_srcdir)/dsh/resolv.c
 netgroup_null_CPPFLAGS = -I$(top_srcdir)/dsh -I$(top_builddir)
 # Instrument the test (and its copy of resolv.c) under --enable-asan/--enable-tsan,
@@ -41,10 +45,26 @@ netgroup_null_LDFLAGS = $(SANITIZE_FLAGS)
 dialect_TESTS += netgroup_null
 endif
 
+# netgroup_yp is a compiled C behaviour test for `-Y domain' routing: it stubs
+# yp_match(), getdomainname() and the netgroup calls (ELF interposition) and
+# checks that a foreign -Y uses the yp_match() walk while the bound/absent cases
+# use getnetgrent().  It needs both glibc (interposition) and the yp path
+# compiled in (HAVE_YP); NETGROUP_YP_TEST is true only then, and only then is
+# NETGROUP_STUB_TEST (glibc) also true, so check_PROGRAMS is already set.
+if NETGROUP_YP_TEST
+check_PROGRAMS += netgroup_yp
+netgroup_yp_SOURCES = netgroup_yp.c $(top_srcdir)/dsh/resolv.c
+netgroup_yp_CPPFLAGS = -I$(top_srcdir)/dsh -I$(top_builddir)
+netgroup_yp_CFLAGS = $(SANITIZE_FLAGS)
+netgroup_yp_LDFLAGS = $(SANITIZE_FLAGS)
+dialect_TESTS += netgroup_yp
+endif
+
 TESTS = dshbak.test $(dialect_TESTS)
 
 # Ship every dialect's test scripts in the tarball regardless of which dialect
 # was configured, so `make dist' from either build yields a tree that can
 # `make check' both.
 EXTRA_DIST = dshbak.test dsh.test dsh-interactive.test dsh-dsm.test \
-	     dsh-dsm-notify.test notify-pty.py fake-rcmd netgroup_null.c
+	     dsh-dsm-notify.test notify-pty.py fake-rcmd netgroup_null.c \
+	     netgroup_yp.c

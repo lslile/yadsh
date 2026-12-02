@@ -221,9 +221,27 @@ quotes.  The
 parameter can be specified multiple time to build up the argument list
 as needed.
 .It Fl Y Ar domain
-Intended to set the NIS domain for netgroup lookups when it differs from the
-default.  Currently accepted on the command line but not yet applied; netgroup
-lookups resolve through the system's default domain.
+Resolve
+.Ql @ Ns Ar netgroup
+collectives in the NIS
+.Ar domain
+given, rather than the host's default (bound) domain.
+If
+.Ar domain
+is the host's own bound domain the default resolver is used; otherwise the
+netgroup is looked up directly in
+.Ar domain
+through the NIS
+.Fn yp_match
+client, following nested netgroups.
+Only one
+.Fl Y
+may be given.
+This requires NIS/yp client support at build time
+.Pq Pa rpcsvc/ypclnt.h ;
+where it is unavailable, such as EL9 and later, a
+.Fl Y
+to a non-default domain fails with an error.
 .It Op Ar command
 The command to be executed on the hosts in the working collective.
 .El

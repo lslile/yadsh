@@ -52,9 +52,6 @@
 #define MAX_FANOUT(x)	((x - 3) / 3)
 #define TIMEOUT		180
 
-/* Set from -Y, consumed by the (NIS) resolver path; preserved verbatim. */
-static char	*__ypdomain = NULL;
-
 /* push_remote_argv() and invocation_free() live in invocation.c, shared by
  * every dialect parser (declared in invocation.h). */
 
@@ -77,8 +74,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	int		 fflag = -1;	/* -f fanout (>=1 when given, -1 = unset) */
 	char		*lflag = (char *)NULL,	/* -l login name */
 			*oflag = (char *)NULL,	/* -o remote flags */
-			*wflag = (char *)NULL,	/* -w collective spec */
-			*Yflag = (char *)NULL;	/* -Y NIS domain */
+			*wflag = (char *)NULL;	/* -w collective spec */
 
 #if defined(RLIMIT_NOFILE) || defined(RLIMIT_NPROC)
 	struct rlimit	 rl;
@@ -167,7 +163,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * rather than parsed as dsh options.  Without it, getopt permutes argv
 	 * and would reject the remote command's flags.
 	 */
-	while ((ch = getopt(argc, argv, "+qhivct:dDl:w:f:o:")) != -1)
+	while ((ch = getopt(argc, argv, "+qhivct:dDl:w:f:o:Y:")) != -1)
 	{
 		switch(ch)
 		{
@@ -250,8 +246,19 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				}
 				break;
 			case 'Y':
-				Yflag = strdup(optarg);
-				__ypdomain = Yflag;
+				/* One foreign NIS domain only; reject a repeat. */
+				if (__ypdomain != (char *)NULL)
+				{
+					print_error("only one -Y NIS domain "
+					    "may be given\n");
+					exit(1);
+				}
+				if ((__ypdomain = strdup(optarg)) ==
+				    (char *)NULL)
+				{
+					perror("strdup");
+					exit(1);
+				}
 				break;
 			default:
 				exit(!usage(argv[0]));
@@ -354,8 +361,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 
 	/*
 	 * lflag/oflag were copied into remote_argv by push_remote_argv (which
-	 * strdups), so the parser's own copies are no longer needed.  Yflag is
-	 * retained via __ypdomain for the resolver, matching prior behaviour.
+	 * strdups), so the parser's own copies are no longer needed.  The -Y
+	 * domain lives in __ypdomain (defined in resolv.c) for the resolver.
 	 */
 	if (lflag)
 		free(lflag);
