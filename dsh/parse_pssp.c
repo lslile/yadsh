@@ -246,11 +246,21 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				}
 				break;
 			case 'Y':
-				/* One foreign NIS domain only; reject a repeat. */
+				/*
+				 * One non-empty foreign NIS domain: reject a
+				 * repeat, and reject -Y '' (an empty domain
+				 * would silently fall back to the default).
+				 */
 				if (__ypdomain != (char *)NULL)
 				{
 					print_error("only one -Y NIS domain "
 					    "may be given\n");
+					exit(1);
+				}
+				if (*optarg == '\0')
+				{
+					print_error("-Y requires a non-empty "
+					    "NIS domain\n");
 					exit(1);
 				}
 				if ((__ypdomain = strdup(optarg)) ==

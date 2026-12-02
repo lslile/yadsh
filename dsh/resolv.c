@@ -172,8 +172,23 @@ yp_expand(const char *domain, const char *group,
 
 	rc = yp_match(domain, "netgroup", group, (int)strlen(group),
 	    &val, &vlen);
-	if (rc != 0 || val == (char *)NULL)
-		return 0;	/* an unknown netgroup contributes no hosts */
+	if (rc == YPERR_KEY)
+		return 0;	/* no such netgroup in this domain: no hosts */
+	if (rc != 0)
+	{
+		/*
+		 * An operational failure (unbound or unknown domain, no
+		 * server, missing map, RPC error) must NOT masquerade as an
+		 * empty netgroup: that would silently run the command on only
+		 * part of the intended collective.  Fail the whole invocation,
+		 * including when the failure is in a nested netgroup.
+		 */
+		fprintf(stderr, "dsh: -Y %s: NIS lookup of netgroup @%s "
+		    "failed: %s\n", domain, group, yperr_string(rc));
+		exit(1);
+	}
+	if (val == (char *)NULL)
+		return 0;	/* no value: nothing to add */
 
 	/*
 	 * Copy the map value into a NUL-terminated working buffer: yp_match()'s
@@ -308,11 +323,20 @@ resolv_netgroup(char *name)
 	{
 #if defined(HAVE_YP)
 		struct yp_seen	seen = { (char **)NULL, 0 };
-		int		np = 0;
+		int		np = 0,
+				rc;
 
-		if (yp_expand(__ypdomain, group, &netgroup, &np, &seen) != 0)
+		rc = yp_expand(__ypdomain, group, &netgroup, &np, &seen);
+		yp_seen_free(&seen);
+		free(group);
+		if (rc != 0)
 		{
-			/* Allocation failure mid-expansion: drop the partial. */
+			/*
+			 * Allocation failure mid-expansion: do not return a
+			 * partial collective (operational NIS errors already
+			 * exited inside yp_expand()).  Drop the partial and
+			 * fail the invocation.
+			 */
 			if (netgroup != (char **)NULL)
 			{
 				char **ptr = netgroup;
@@ -324,9 +348,10 @@ resolv_netgroup(char *name)
 				free(netgroup);
 				netgroup = (char **)NULL;
 			}
+			fprintf(stderr, "dsh: out of memory resolving a "
+			    "foreign-domain netgroup\n");
+			exit(1);
 		}
-		yp_seen_free(&seen);
-		free(group);
 		return netgroup;
 #else
 		/*
@@ -338,7 +363,8 @@ resolv_netgroup(char *name)
 		    "built into this dsh; cannot resolve @%s in a foreign NIS "
 		    "domain\n", __ypdomain, group);
 		free(group);
-		return (char **)NULL;
+		/* Do not run on a partial collective: fail the invocation. */
+		exit(1);
 #endif /* HAVE_YP */
 	}
 
