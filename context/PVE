@@ -19,6 +19,7 @@
 # dsh.context.pve(1) man page, or run this program with no arguments.
 
 import configparser
+import fnmatch
 import json
 import os
 import re
@@ -259,6 +260,51 @@ def guest_tags(res):
     return [t for t in raw.split() if t]
 
 
+def vmid_match(vmid, spec):
+    """True if vmid satisfies a vmid filter spec: an exact id (101), an
+    inclusive range (100-120), or an open range (100- or -120).  Both the vmid
+    and the spec bounds must be non-negative ASCII-decimal ids -- a bool, a
+    float, a signed/underscored/whitespaced/Unicode-digit value, or a spec with
+    no bound on either side, never matches."""
+    if isinstance(vmid, bool):              # bool is an int subclass; reject it
+        return False
+    if isinstance(vmid, int):
+        n = vmid                            # a real int needs no conversion
+    else:
+        s = str(vmid)
+        # Same length cap as the bounds below: an overlong digit string is not
+        # a vmid and would trip Python's int-string conversion limit.
+        if not (s.isascii() and s.isdigit() and len(s) <= 18):
+            return False
+        n = int(s)
+    if n < 0:
+        return False
+
+    def bound(b):
+        # ("" is a valid open end -> None); otherwise ASCII decimal only, and
+        # short enough to be a real id -- a very long digit string is not a
+        # vmid and would also trip Python's int-string conversion limit.
+        if b == "":
+            return True, None
+        if b.isascii() and b.isdigit() and len(b) <= 18:
+            return True, int(b)
+        return False, None
+
+    if "-" in spec:
+        lo, _, hi = spec.partition("-")
+        ok_lo, lo_i = bound(lo)
+        ok_hi, hi_i = bound(hi)
+        if not ok_lo or not ok_hi or (lo_i is None and hi_i is None):
+            return False                    # bad bound, or bare "-"
+        if lo_i is not None and n < lo_i:
+            return False
+        if hi_i is not None and n > hi_i:
+            return False
+        return True
+    ok, val = bound(spec)
+    return ok and val is not None and n == val
+
+
 def matches(res, filt, is_node):
     if filt.get("class") == "node":
         if not is_node:
@@ -275,19 +321,25 @@ def matches(res, filt, is_node):
         if k in ("class", "status"):
             continue
         if k == "tag":
-            if v not in guest_tags(res):
+            # glob (fnmatchcase: case-sensitive, platform-independent) so
+            # tag=web* or tag=*-prod work; a plain word stays an exact match.
+            if not any(fnmatch.fnmatchcase(t, v) for t in guest_tags(res)):
                 return False
         elif k == "on":
             if res.get("node") != v:
                 return False
         elif k == "vmid":
-            if str(res.get("vmid")) != v:
+            if not vmid_match(res.get("vmid"), v):
                 return False
         elif k == "pool":
             if res.get("pool") != v:
                 return False
         elif k == "name":
-            if res.get("name") != v:
+            # An absent/empty name must not match (not even name=*): endpoint()
+            # falls back to the node for a nameless guest, so a name filter
+            # could otherwise resolve a guest to its hypervisor.
+            n = res.get("name")
+            if not n or not fnmatch.fnmatchcase(n, v):
                 return False
         elif k == "type":
             if res.get("type") != v:
@@ -487,6 +539,10 @@ SELECTOR GRAMMAR  ( [user@]<cluster>:<k=v>[,<k=v>...] )
   class=node selects the hypervisors instead of guests; on=<node> restricts
   guests to one hypervisor.  A bare word (PVE:unistd:web) means tag=web.  A
   leading user@ sets the ssh login for every host the selector resolves to.
+  tag= and name= accept shell globs (tag=web*, name=db-??, tag=*-prod).  vmid=
+  accepts an exact id or an inclusive range: vmid=100-120, vmid=200- (>=200),
+  vmid=-150 (<=150).  A value cannot hold a comma (a selector's commas separate
+  the ANDed filters); use a glob or a range instead of a comma list.
 
 INTROSPECTION
   dsh.dsm -N PVE:help                this text (static, offline, no API call)

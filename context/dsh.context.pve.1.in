@@ -66,17 +66,19 @@ names a stanza in the configuration (see
 Filters are ANDed.  Recognized keys:
 .Bl -tag -width "status" -offset indent
 .It Cm tag
-a guest tag
-.Pq requires VM.Audit on the token
+a guest tag; accepts a shell glob
+.Pq Ar tag=web* , Ar tag=*-prod ; No requires VM.Audit on the token
 .It Cm pool
 a resource pool
 .Pq requires Pool.Audit
 .It Cm on
 restrict to guests resident on the named hypervisor node
 .It Cm vmid
-a numeric VM/CT id
+a VM/CT id: an exact number, or an inclusive range
+.Pq Ar vmid=100-120 , Ar vmid=200- No ( Ns Ar >=200 Ns ), Ar vmid=-150 No ( Ns Ar <=150 Ns )
 .It Cm name
-an exact guest name
+a guest name; accepts a shell glob
+.Pq Ar name=db-?? , Ar name=web*
 .It Cm type
 .Ar qemu No or Ar lxc
 .It Cm status

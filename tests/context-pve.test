@@ -72,6 +72,44 @@ try:
 finally:
     sys.stdout = _old
 assert "not readable" in _got, "scalar resources data not handled: %r" % _got
+
+# -- vmid ranges and tag/name globs in matches(). -----------------------------
+def G(**kw):
+    kw.setdefault("type", "qemu")
+    kw.setdefault("status", "running")
+    return kw
+# vmid: exact, inclusive range, open-ended; non-numeric/empty never match.
+assert m.vmid_match(101, "101") and not m.vmid_match(101, "102"), "vmid exact"
+assert m.vmid_match(110, "100-120") and not m.vmid_match(130, "100-120"), "vmid range"
+assert m.vmid_match(120, "100-120") and m.vmid_match(100, "100-120"), "vmid inclusive"
+assert m.vmid_match(200, "200-") and not m.vmid_match(199, "200-"), "vmid open-lo"
+assert m.vmid_match(150, "-150") and not m.vmid_match(151, "-150"), "vmid open-hi"
+assert not m.vmid_match(100, "-") and not m.vmid_match(None, "100"), "vmid degenerate"
+# vmid hardening: no bool/float, no signed/underscored/multi-hyphen/non-ASCII.
+assert not m.vmid_match(True, "1"), "vmid bool"
+assert not m.vmid_match(100.9, "100"), "vmid float"
+assert not m.vmid_match(100, "1-2-3"), "vmid multi-hyphen"
+assert not m.vmid_match(100, "1_00"), "vmid underscore"
+assert not m.vmid_match(100, " 100"), "vmid whitespace"
+assert not m.vmid_match(-5, "-5"), "vmid negative id"
+assert m.vmid_match("101", "101"), "vmid numeric string ok"
+assert not m.vmid_match(100, "1" * 5000), "vmid overlong bound (no int-limit raise)"
+assert not m.vmid_match("1" * 5000, "100"), "vmid overlong API value (no int-limit raise)"
+assert m.matches(G(vmid=110, name="x"), {"vmid": "100-120"}, False), "matches vmid range"
+# tag glob (fnmatchcase, case-sensitive); plain word stays exact.
+assert m.matches(G(tags="web;edge"), {"tag": "web*"}, False), "tag glob *"
+assert not m.matches(G(tags="web;edge"), {"tag": "WEB*"}, False), "tag glob case"
+assert m.matches(G(tags="db-prod"), {"tag": "*-prod"}, False), "tag glob suffix"
+assert not m.matches(G(tags="dbprod"), {"tag": "*-prod"}, False), "tag glob no-match"
+assert m.matches(G(tags="ldap"), {"tag": "ldap"}, False), "tag plain exact"
+# name glob.
+assert m.matches(G(name="db-01"), {"name": "db-??"}, False), "name glob ?"
+assert not m.matches(G(name="db-1"), {"name": "db-??"}, False), "name glob ? width"
+assert m.matches(G(name="web5"), {"name": "web*"}, False), "name glob *"
+# a nameless guest must NOT match any name filter, not even name=* (else the
+# endpoint falls back to the node and a guest filter selects a hypervisor).
+assert not m.matches(G(node="pve1"), {"name": "*"}, False), "name=* nameless guest"
+assert not m.matches(G(name=""), {"name": "*"}, False), "name=* empty name"
 PY
 
 echo "context-pve: OK"
