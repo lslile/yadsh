@@ -62,6 +62,10 @@ free_collective(void)
 			free(ptr->reliable);
 			ptr->reliable = (char *)NULL;
 		}
+		free(ptr->user);
+		ptr->user = (char *)NULL;
+		free(ptr->port);
+		ptr->port = (char *)NULL;
 		free(ptr);
 		ptr = next;
 	}
@@ -95,6 +99,10 @@ collective_drop_member(struct member *ptr)
 		free(ptr->reliable);
 		ptr->reliable = (char *)NULL;
 	}
+	free(ptr->user);
+	ptr->user = (char *)NULL;
+	free(ptr->port);
+	ptr->port = (char *)NULL;
 	free(ptr);
 	return 0;
 }
@@ -124,18 +132,111 @@ collective_add_member(const struct invocation *inv, char *name)
 		}
 		return 0;
 	} else {
-		if ((reliable = resolv_host(name)) != (char *)NULL)
+		char	*work = (char *)NULL;
+		char	*host = name, *user = (char *)NULL, *port = (char *)NULL;
+
+		/*
+		 * T15: with addr_fields a target is [user@]host[:port] (DSM
+		 * context resolution).  Split off an optional leading user (the
+		 * remote-shell login) and a trailing numeric :port on a private
+		 * copy, leaving host bare for resolution and the output tag.  A
+		 * leading '@' is a netgroup, handled above, so any '@' here
+		 * separates a user.  Only an all-digit suffix after the last
+		 * colon is a port, so a stray colon in a name is left alone.
+		 */
+		if (inv->addr_fields)
+		{
+			char	*at, *colon;
+
+			if ((work = strdup(name)) == (char *)NULL)
+			{
+				perror("strdup");
+				exit(1);
+			}
+			host = work;
+			if ((at = strchr(work, '@')) != (char *)NULL)
+			{
+				*at = '\0';
+				user = work;
+				host = at + 1;
+			}
+			if ((colon = strrchr(host, ':')) != (char *)NULL
+			    && colon[1] != '\0')
+			{
+				char	*d;
+				int	 alldig = 1;
+
+				for (d = colon + 1; *d != '\0'; d++)
+					if (*d < '0' || *d > '9')
+					{
+						alldig = 0;
+						break;
+					}
+				if (alldig)
+				{
+					*colon = '\0';
+					port = colon + 1;
+				}
+			}
+			if (user != (char *)NULL && *user == '\0')
+				user = (char *)NULL;	/* "@host": no user */
+			if (*host == '\0')
+			{
+				if (!inv->quiet)
+					print_host_error(name,
+					    "empty host in target\n");
+				free(work);
+				return 1;
+			}
+			/*
+			 * A :port the chosen transport cannot express must fail
+			 * loud, never silently fall back to the default port.
+			 */
+			if (port != (char *)NULL)
+			{
+				/* A port the chosen transport cannot express is a
+				 * hard configuration error: fail loud and abort,
+				 * never skip quietly (an all-skipped collective
+				 * would otherwise exit 0) or use the default port.
+				 * Always printed, regardless of -q. */
+				if (inv->rsh_port_opt == (char *)NULL)
+				{
+					print_error("%s: a port was given but "
+					    "the remote shell has no port "
+					    "option\n", name);
+					free(work);
+					exit(1);
+				}
+				if (inv->ncopy > 0
+				    && inv->copy_port_opt == (char *)NULL)
+				{
+					print_error("%s: a port was given but "
+					    "the file-copy program has no port "
+					    "option\n", name);
+					free(work);
+					exit(1);
+				}
+			}
+		}
+
+		if ((reliable = resolv_host(host)) != (char *)NULL)
 		{
 			member = malloc(sizeof(struct member));
 			memset(member, '\0', sizeof(struct member));
-			member->name = strdup(name);
+			member->name = strdup(host);
 			member->reliable = strdup(reliable);
+			member->user = (user != (char *)NULL) ? strdup(user)
+							      : (char *)NULL;
+			member->port = (port != (char *)NULL) ? strdup(port)
+							      : (char *)NULL;
 			member->responding = 1;
 		} else {
 			if (!inv->quiet)
-				print_host_error(name, "unknown host\n");
+				print_host_error(host, "unknown host\n");
+			free(work);
 			return 1;
 		}
+		free(work);
 	}
 
 	if (collective)
@@ -150,6 +251,8 @@ collective_add_member(const struct invocation *inv, char *name)
 				debug_msg("collective_add_member - dropping duplicate\n");
 				free(member->name);
 				free(member->reliable);
+				free(member->user);
+				free(member->port);
 				free(member);
 				member = (struct member *)NULL;
 				return 0;

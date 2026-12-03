@@ -195,4 +195,11 @@ invocation_free(struct invocation *inv)
 		free(inv->copy_user);
 		inv->copy_user = (char *)NULL;
 	}
+	/* T15: login_user is owned (strdup of -l); rsh_port_opt/copy_port_opt
+	 * are static string literals set by the parser and must not be freed. */
+	if (inv->login_user)
+	{
+		free(inv->login_user);
+		inv->login_user = (char *)NULL;
+	}
 }

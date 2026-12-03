@@ -7,7 +7,7 @@
 if DIALECT_DSM
 dsh_binary = dsh.dsm
 dialect_TESTS = dsh-dsm.test dsh-dsm-notify.test dsh-dsm-filedist.test \
-		dsh-dsm-context.test
+		dsh-dsm-context.test dsh-dsm-memberaddr.test
 else
 dsh_binary = dsh.pssp
 dialect_TESTS = dsh.test dsh-interactive.test
@@ -68,4 +68,5 @@ TESTS = dshbak.test $(dialect_TESTS)
 # `make check' both.
 EXTRA_DIST = dshbak.test dsh.test dsh-interactive.test dsh-dsm.test \
 	     dsh-dsm-notify.test dsh-dsm-filedist.test dsh-dsm-context.test \
+	     dsh-dsm-memberaddr.test \
 	     notify-pty.py fake-rcmd netgroup_null.c netgroup_yp.c

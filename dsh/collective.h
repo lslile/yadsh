@@ -35,6 +35,16 @@ typedef struct member
 {
         char            *name,
                         *reliable;
+	/*
+	 * Per-target transport overrides parsed from a [user@]host[:port]
+	 * target (DSM context resolution; enabled by inv->addr_fields).  NULL
+	 * when the target named only a host, which is always the case for the
+	 * PSSP dialect -- so a member with both NULL behaves exactly as before.
+	 * user overrides the global -l login; port selects the remote-shell /
+	 * copy port.  name/reliable hold the bare host (user/port stripped).
+	 */
+	char		*user,
+			*port;
 	int		 responding;
         struct member   *prev,
                         *next;

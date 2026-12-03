@@ -108,29 +108,44 @@ next_target(void)
  * absolute path or a bare name on the running user's PATH.
  */
 static int
-run_one_copy(const struct invocation *inv, const char *host, const char *local,
-    const char *remote, char *errbuf, size_t errsz)
+run_one_copy(const struct invocation *inv, const struct member *m,
+    const char *host, const char *local, const char *remote, char *errbuf,
+    size_t errsz)
 {
 	char	**av;
 	char	 *dest;
 	size_t	  dn, i;
 	pid_t	  pid;
-	int	  status = 0, perr[2];
+	int	  status = 0, perr[2], j;
+	/*
+	 * T15: the copy must reach the same login and port the command does.
+	 * The effective user is the per-target override (member->user) else the
+	 * global -l (copy_user); it goes in the user@host dest, which scp/rcp/
+	 * rsync all accept.  A per-target port adds the copy program's port flag
+	 * (copy_port_opt, e.g. scp -P); collective_add_member already refused a
+	 * :port when no copy_port_opt was available, so popt is set whenever a
+	 * port survived to here.
+	 */
+	const char	*euser = (m->user != (char *)NULL) ? m->user
+			       : inv->copy_user;
+	const char	*popt  = (m->port != (char *)NULL) ? inv->copy_port_opt
+			       : (char *)NULL;
+	int		 pextra = popt ? 2 : 0;
 
 	errbuf[0] = '\0';
 
 	/* dest = [user@]host:remote */
-	dn = (inv->copy_user ? strlen(inv->copy_user) + 1 : 0)
+	dn = (euser ? strlen(euser) + 1 : 0)
 	    + strlen(host) + 1 + strlen(remote) + 1;
 	if ((dest = (char *)malloc(dn)) == (char *)NULL)
 		return -1;
-	if (inv->copy_user)
-		snprintf(dest, dn, "%s@%s:%s", inv->copy_user, host, remote);
+	if (euser)
+		snprintf(dest, dn, "%s@%s:%s", euser, host, remote);
 	else
 		snprintf(dest, dn, "%s:%s", host, remote);
 
-	/* av = copy prefix + local file + destination + NULL */
-	if ((av = (char **)malloc((inv->copy_argc + 3) * sizeof(*av)))
+	/* av = copy prefix [+ port flag] + local file + destination + NULL */
+	if ((av = (char **)malloc((inv->copy_argc + pextra + 3) * sizeof(*av)))
 	    == (char **)NULL)
 	{
 		free(dest);
@@ -138,9 +153,15 @@ run_one_copy(const struct invocation *inv, const char *host, const char *local,
 	}
 	for (i = 0; i < (size_t)inv->copy_argc; i++)
 		av[i] = inv->copy_argv[i];
-	av[inv->copy_argc]     = (char *)local;
-	av[inv->copy_argc + 1] = dest;
-	av[inv->copy_argc + 2] = (char *)NULL;
+	j = inv->copy_argc;
+	if (popt)
+	{
+		av[j++] = (char *)popt;
+		av[j++] = (char *)m->port;
+	}
+	av[j++] = (char *)local;
+	av[j++] = dest;
+	av[j]   = (char *)NULL;
 
 	if (pipe2(perr, O_CLOEXEC) != 0)
 		perr[0] = perr[1] = -1;		/* no capture; run anyway */
@@ -329,20 +350,54 @@ run_one_copy(const struct invocation *inv, const char *host, const char *local,
 
 /*
  * Build this target's argv from the shared template, filling the single NULL
- * slot with the hostname.  Each worker needs its own copy because the runs are
- * concurrent; the strings themselves are shared read-only.
+ * slot with the host (and, for the DSM context resolver, the effective login
+ * and port it resolved to).  Each worker needs its own copy because the runs
+ * are concurrent; the strings themselves are shared read-only.
+ *
+ * ssh honors the FIRST user it is given, so the DSM parser does not bake
+ * "-l user" into the template; the effective user -- a per-target override
+ * (member->user), else the global -l recorded in inv->login_user -- is emitted
+ * here, once, right before the host, so a context's user@ wins over -l.  A
+ * per-target port adds the remote shell's port flag (inv->rsh_port_opt).  For
+ * the PSSP dialect member->user/port and login_user are NULL, so the slot gets
+ * just the hostname, exactly as before.  Every inserted word is borrowed (the
+ * template, the member, or name); the caller frees only the array.
  */
 static char **
-build_argv(const char *name)
+build_argv(const struct member *m, const char *name)
 {
-	char	**av;
-	int	  i;
+	const struct invocation	*inv = g_inv;
+	const char	*euser = (m->user != (char *)NULL) ? m->user
+			       : inv->login_user;
+	const char	*popt  = (m->port != (char *)NULL) ? inv->rsh_port_opt
+			       : (char *)NULL;
+	int		 extra = (euser ? 2 : 0) + (popt ? 2 : 0);
+	char		**av;
+	int		  i, j;
 
-	if ((av = (char **)malloc((g_argc + 1) * sizeof(*av))) == (char **)NULL)
+	if ((av = (char **)malloc((g_argc + extra + 1) * sizeof(*av)))
+	    == (char **)NULL)
 		return (char **)NULL;
-	for (i = 0; i < g_argc; i++)
-		av[i] = g_argv[i] ? g_argv[i] : (char *)name;
-	av[g_argc] = (char *)NULL;
+	for (i = 0, j = 0; i < g_argc; i++)
+	{
+		if (g_argv[i] != (char *)NULL)
+		{
+			av[j++] = g_argv[i];
+			continue;
+		}
+		if (euser)
+		{
+			av[j++] = (char *)"-l";
+			av[j++] = (char *)euser;
+		}
+		if (popt)
+		{
+			av[j++] = (char *)popt;
+			av[j++] = (char *)m->port;
+		}
+		av[j++] = (char *)name;
+	}
+	av[j] = (char *)NULL;
 	return av;
 }
 
@@ -426,7 +481,7 @@ run_target(struct member *m)
 		{
 			if (signaled)
 				return;		/* run aborting: leave this target */
-			if (run_one_copy(inv, name, inv->copy[ci].local,
+			if (run_one_copy(inv, m, name, inv->copy[ci].local,
 			    inv->copy[ci].remote, cerr, sizeof(cerr)) != 0)
 			{
 				/* A copy killed by a user abort is not a target
@@ -452,7 +507,7 @@ run_target(struct member *m)
 	proc.status = 0;
 	proc.pstdin = proc.pstdout = proc.pstderr = -1;
 	proc.show_rc = inv->show_rc;
-	if ((proc.argv = build_argv(name)) == (char **)NULL)
+	if ((proc.argv = build_argv(m, name)) == (char **)NULL)
 	{
 		/* Out of memory: count this target as failed rather than skip it
 		 * silently, so the exit status still reflects it. */
@@ -475,9 +530,11 @@ run_target(struct member *m)
 	{
 		int	ti;
 
+		/* Print the argv actually exec'd (proc.argv), so any per-target
+		 * -l/-p the context resolved to shows, not just the template. */
 		printf("dsh> %s: exec", name);
-		for (ti = 0; ti < g_argc; ti++)
-			printf(" %s", g_argv[ti] ? g_argv[ti] : name);
+		for (ti = 0; proc.argv[ti] != (char *)NULL; ti++)
+			printf(" %s", proc.argv[ti]);
 		printf("\n");
 	}
 	pthread_mutex_unlock(&out_mtx);

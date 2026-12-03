@@ -1181,6 +1181,18 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	if (rsh == NULL)
 		rsh = (RSH_DFLT[0] != '\0') ? RSH_DFLT : SSH_DFLT;
 
+	/*
+	 * T15: the DSM dialect resolves targets as [user@]host[:port] (context
+	 * resolution may attach a per-target login/port).  A :port needs the
+	 * remote shell's port flag; ssh spells it "-p".  A non-ssh remote shell
+	 * (e.g. rsh) has no port option, so rsh_port_opt stays NULL and a target
+	 * that carries a :port is refused, fail-loud, rather than silently using
+	 * the default port.  The *_opt values are static literals (not freed).
+	 */
+	inv->addr_fields = 1;
+	inv->rsh_port_opt = (strstr(rsh, "ssh") != (char *)NULL)
+	    ? (char *)"-p" : (char *)NULL;
+
 	node_opts = oflag ? oflag :
 	    ((envp = env_get("DSH_NODE_OPTS")) ? envp : NULL);
 	dsh_path = (envp = env_get("DSH_PATH")) ? envp : DSHPATH_DFLT;
@@ -1270,12 +1282,19 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 			push_remote_argv(inv, t);
 		free(copy);
 	}
-	if (lflag != NULL)
+	/*
+	 * T15: do NOT bake "-l user" into the template.  A per-target user from
+	 * context resolution must override this global -l, but ssh honors the
+	 * FIRST user it is given, so a later per-member -l could not win.  Record
+	 * the login here; the engine emits the effective user (per-target, else
+	 * this) once, at the host slot (see build_argv).
+	 */
+	if (lflag != NULL && (inv->login_user = strdup(lflag)) == (char *)NULL)
 	{
-		push_remote_argv(inv, "-l");
-		push_remote_argv(inv, lflag);
+		perror("strdup");
+		exit(1);
 	}
-	push_remote_argv(inv, NULL);		/* per-member hostname slot */
+	push_remote_argv(inv, NULL);		/* host slot: engine fills it */
 
 	/* Unless -L, export the local locale to each target (DSM exports locale
 	 * definitions by default).  These are not DSH_* variables, so -X does not
@@ -1431,6 +1450,17 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		/* "path contains rsync" (IBM): true for /usr/bin/rsync or a bare
 		 * rsync; selects the perms-preserving, -e-carrying invocation. */
 		copy_rsync = (strstr(copy_prog, "rsync") != NULL);
+
+		/*
+		 * T15: a per-target :port must also reach the copy.  scp spells
+		 * the port "-P"; rcp has none and rsync would need the port
+		 * folded into its -e shell (deferred), so for those copy_port_opt
+		 * stays NULL and a :port with -e/-E active is refused, fail-loud
+		 * (see collective_add_member).  Static literal; not freed.
+		 */
+		inv->copy_port_opt = (!copy_rsync
+		    && strstr(copy_prog, "scp") != NULL) ? (char *)"-P"
+							 : (char *)NULL;
 
 		push_copy_argv(inv, copy_prog);
 		if (copy_rsync)

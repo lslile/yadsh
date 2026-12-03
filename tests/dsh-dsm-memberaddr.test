@@ -1,0 +1,105 @@
+#!/bin/sh
+# dsh.dsm (DSM dialect) T15: per-target [user@]host[:port] member model.  A
+# context-resolved target may carry its own remote-shell login and port; the
+# engine emits "-l user" and the port flag at the host slot, a per-target user
+# overrides the global -l (ssh honors the FIRST user, so dsh emits exactly one),
+# and a :port with a remote shell that has no port option fails loud.
+#
+# dsh owns the first colon of an input token (that names a context), so a :port
+# cannot appear on a -n target -- it comes from a DSH group-file line, which is
+# not context-split.  So the user cases below use -n (no colon) and the port
+# cases use -N with a group file whose line carries the port.
+#
+# The remote shell is replaced by a fake that prints its own argv, so we can
+# assert exactly what dsh would exec.  The port flag is offered only when the
+# remote-shell path looks like ssh (strstr "ssh"), so the port fake is named
+# with "ssh" in it; a separate non-ssh fake drives the fail-loud case.
+set -e
+
+DSH=${DSH:-../dsh/dsh.dsm}
+
+# Keep the parser from inserting locale/PATH setup words between the host and
+# the command, so the argv tail is exactly [-l user] [-p port] host cmd.
+export DSH_PATH=''
+unset LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY \
+      LC_NUMERIC LC_TIME LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE \
+      LC_MEASUREMENT LC_IDENTIFICATION 2>/dev/null || true
+unset DSH_NODE_RSH DSH_NODE_OPTS
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# A fake remote shell that prints its argv pipe-joined on one line.  Two names:
+# one containing "ssh" (so dsh offers the -p port flag) and one that does not.
+for f in fake-ssh fake-rsh; do
+	cat > "$WORK/$f" <<'EOF'
+#!/bin/sh
+printf 'ARGV:'
+for a in "$@"; do printf '%s|' "$a"; done
+printf '\n'
+EOF
+	chmod +x "$WORK/$f"
+done
+SSH="$WORK/fake-ssh"
+RSH="$WORK/fake-rsh"
+
+# Group files holding context-resolved [user@]host[:port] target lines.
+GD="$WORK/groups"; mkdir -p "$GD"
+printf '127.0.0.1\n'              > "$GD/bare"
+printf '127.0.0.1:2222\n'        > "$GD/port"
+printf 'bob@127.0.0.1:2200\n'    > "$GD/both"
+printf 'carol@127.0.0.1\n'       > "$GD/override"
+export DSH_NODEGROUP_PATH="$GD"
+
+run() {		# run <fake> <dsh args...> -> the ARGV: line (sans host tag)
+	fake="$1"; shift
+	"$DSH" -r "$fake" "$@" 2>/dev/null | sed -n 's/.*ARGV://p'
+}
+
+# -- a bare -n host is unchanged: just the hostname, no -l, no -p. -------------
+a=$(run "$SSH" -n 127.0.0.1 true)
+case "$a" in
+  *-l*|*-p*) echo "bare host: unexpected -l/-p: $a"; exit 1;; esac
+case "$a" in
+  127.0.0.1\|true\|) : ;;
+  *) echo "bare host: expected '127.0.0.1|true|', got '$a'"; exit 1;; esac
+
+# -- -n user@host emits "-l user" before the host (no colon, so no context). ---
+a=$(run "$SSH" -n alice@127.0.0.1 true)
+case "$a" in
+  -l\|alice\|127.0.0.1\|true\|) : ;;
+  *) echo "user@host: expected '-l|alice|127.0.0.1|true|', got '$a'"; exit 1;; esac
+
+# -- a group-file host:port line emits the ssh port flag before the host. ------
+a=$(run "$SSH" -N port true)
+case "$a" in
+  -p\|2222\|127.0.0.1\|true\|) : ;;
+  *) echo "host:port: expected '-p|2222|127.0.0.1|true|', got '$a'"; exit 1;; esac
+
+# -- a user@host:port line emits both, user then port, then the host. ----------
+a=$(run "$SSH" -N both true)
+case "$a" in
+  -l\|bob\|-p\|2200\|127.0.0.1\|true\|) : ;;
+  *) echo "user@host:port: expected '-l|bob|-p|2200|127.0.0.1|true|', got '$a'"; exit 1;; esac
+
+# -- a per-target user overrides the global -l (and the global is not emitted). -
+a=$(run "$SSH" -l global -N override true)
+case "$a" in
+  -l\|carol\|127.0.0.1\|true\|) : ;;
+  *) echo "override: expected '-l|carol|127.0.0.1|true|', got '$a'"; exit 1;; esac
+case "$a" in *global*) echo "override: global -l leaked: $a"; exit 1;; esac
+
+# -- the global -l alone still applies, emitted once at the host slot. ---------
+a=$(run "$SSH" -l dave -n 127.0.0.1 true)
+case "$a" in
+  -l\|dave\|127.0.0.1\|true\|) : ;;
+  *) echo "global -l: expected '-l|dave|127.0.0.1|true|', got '$a'"; exit 1;; esac
+
+# -- a :port with a non-ssh remote shell fails loud (no port option). ----------
+if run_err=$("$DSH" -r "$RSH" -N port true 2>&1 >/dev/null); then
+	echo ":port non-ssh: expected failure"; exit 1
+fi
+printf '%s\n' "$run_err" | grep -qi 'port' || {
+	echo ":port non-ssh: expected a port diagnostic, got '$run_err'"; exit 1; }
+
+echo "dsh-dsm-memberaddr: OK"

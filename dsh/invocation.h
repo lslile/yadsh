@@ -98,6 +98,25 @@ struct invocation
 	char	**copy_argv;	/* copy-program prefix (prog + flags), NULL-terminated */
 	int	  copy_argc;	/* prefix element count (excludes the NULL terminator) */
 	char	 *copy_user;	/* -l user, folded into the user@host dest, or NULL */
+
+	/*
+	 * T15 per-target transport (DSM context resolution).  When addr_fields
+	 * is set, a target token is parsed as [user@]host[:port] and the member
+	 * carries any user/port override; the PSSP dialect leaves it 0, so a
+	 * target is a bare host exactly as before.  Because a per-target user
+	 * must override the global -l and ssh honors the FIRST user it is given
+	 * (not the last), the DSM parser does NOT bake "-l user" into the
+	 * template; it records the login here and the engine emits the effective
+	 * user (member override, else this) once, at the host slot.  The *_opt
+	 * strings are the port-flag spelling for the chosen remote shell / copy
+	 * program (e.g. "-p" for ssh, "-P" for scp), or NULL when that program
+	 * has no port option -- in which case a target that carries a :port is
+	 * rejected, fail-loud, rather than silently reaching the default port.
+	 */
+	int	  addr_fields;	/* parse targets as [user@]host[:port] (DSM) */
+	char	 *login_user;	/* DSM global -l, emitted per-member by the engine */
+	char	 *rsh_port_opt;	/* remote-shell port flag ("-p"), or NULL */
+	char	 *copy_port_opt;/* copy-program port flag ("-P"), or NULL */
 };
 
 /*
