@@ -5,10 +5,10 @@
 .Nm dsh.context.pve
 .Nd Proxmox VE context helper for dsh.dsm
 .Sh SYNOPSIS
-.Nm pve
+.Nm PVE
 .Cm nodes Ns | Ns Cm groups
 .Op Ar < Ar selectors
-.Nm pve
+.Nm PVE
 .Cm capabilities Ns | Ns Cm version Ns | Ns Cm help
 .Sh DESCRIPTION
 .Nm
@@ -39,13 +39,13 @@ own.
 .Pp
 .Nm dsh.dsm
 executes the helper from its trusted context directory
-.Pq Pa /usr/local/libexec/yadsh/context/pve ,
+.Pq Pa /usr/local/libexec/yadsh/context/PVE ,
 runs it as
-.Cm pve nodes
+.Cm PVE nodes
 (for
 .Fl n )
 or
-.Cm pve groups
+.Cm PVE groups
 (for
 .Fl N )
 with the selectors on standard input, and reads the resolved
@@ -216,7 +216,7 @@ print the configuration and usage documentation
 per-user configuration and secrets (0600).
 .It Pa /usr/local/etc/yadsh/context/PVE.conf
 system, non-secret cluster definitions.
-.It Pa /usr/local/libexec/yadsh/context/pve
+.It Pa /usr/local/libexec/yadsh/context/PVE
 the installed helper.
 .El
 .Sh EXIT STATUS

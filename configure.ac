@@ -388,7 +388,7 @@ dnl Checks for library functions.
 AC_FUNC_MMAP
 AC_TYPE_SIGNAL
 AC_FUNC_VPRINTF
-AC_CHECK_FUNCS(unsetenv putenv select strdup strerror getopt_long readline add_history read_history write_history append_history pipe2)
+AC_CHECK_FUNCS(unsetenv putenv select strdup strerror getopt_long readline add_history read_history write_history append_history pipe2 fexecve)
 
 dnl The threaded engine fork()s from worker threads, so each pipe must be created
 dnl close-on-exec atomically (a plain pipe()+fcntl() leaves a window in which a

@@ -40,8 +40,8 @@ PROG = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "pve"
 # shell would read as an option); a user is a conservative login token; a port
 # is digits.  This blocks a crafted VM name from injecting a newline (an extra
 # target), an '@' or ':port' (a different login/port), or an ssh option.
-_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$")
-_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_HOST_RE = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?")
+_USER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def die(msg):
@@ -54,9 +54,9 @@ def warn(msg):
 
 
 def valid_endpoint(host, user, port):
-    if not host or not _HOST_RE.match(host):
+    if not host or not _HOST_RE.fullmatch(host):
         return False
-    if user is not None and not _USER_RE.match(user):
+    if user is not None and not _USER_RE.fullmatch(user):
         return False
     if port is not None and not (port.isdigit() and 0 < int(port) < 65536):
         return False
@@ -117,6 +117,11 @@ def cluster_section(cp, cluster):
 
 def resolve_secret(cp, cluster, sect):
     """Return the token secret for a cluster, enforcing 0600 on its source."""
+    # Reject the unsupported mode first: a stanza that sets auth=local must not
+    # quietly fall through to a configured token_secret and authenticate anyway.
+    if sect.get("auth") == "local":
+        die("[%s] auth=local is not supported yet (no local ticket path); "
+            "configure a token_secret" % cluster)
     if "token_secret" in sect:
         # Find which config file actually defined it, to check its mode.
         for path in config_paths():
@@ -150,9 +155,6 @@ def resolve_secret(cp, cluster, sect):
                 return fh.read().strip()
         except OSError as e:
             die("cannot read token_secret_file for [%s]: %s" % (cluster, e))
-    if sect.get("auth") == "local":
-        die("[%s] auth=local is not supported yet (no local ticket path); "
-            "configure a token_secret" % cluster)
     die("[%s] has no token_secret, token_secret_file or token_secret_command"
         % cluster)
 

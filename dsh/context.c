@@ -434,10 +434,19 @@ run_helper(const char *name, const char *path, const char *op,
 			close(pfd[1]);
 		if (infd > STDERR_FILENO)
 			close(infd);
-		/* Exec the verified descriptor; fall back to the path if fexecve
-		 * is unavailable on this platform. */
+		/*
+		 * Exec the verified descriptor.  Where fexecve exists (every
+		 * supported platform) there is NO execve(path) fallback: falling
+		 * back to the path would run whatever the name resolves to now,
+		 * undoing the inode check.  Only a platform that lacks fexecve
+		 * uses execve(path), where it is the sole option.
+		 */
+#ifdef HAVE_FEXECVE
 		fexecve(execfd, argv, envp);
+#else
+		(void)execfd;
 		execve(path, argv, envp);
+#endif
 		_exit(127);
 	}
 	close(execfd);				/* parent does not need it */
