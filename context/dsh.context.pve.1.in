@@ -1,0 +1,235 @@
+.Dd December 3, 2026
+.Dt DSH.CONTEXT.PVE 1
+.Os
+.Sh NAME
+.Nm dsh.context.pve
+.Nd Proxmox VE context helper for dsh.dsm
+.Sh SYNOPSIS
+.Nm pve
+.Cm nodes Ns | Ns Cm groups
+.Op Ar < Ar selectors
+.Nm pve
+.Cm capabilities Ns | Ns Cm version Ns | Ns Cm help
+.Sh DESCRIPTION
+.Nm
+is a loadable context helper for
+.Xr dsh.dsm 1 .
+It resolves Proxmox VE guests and nodes into ssh endpoints, so a
+.Nm dsh.dsm
+target can name a PVE selection instead of a host list.  It is normally invoked
+through
+.Nm dsh.dsm ,
+not directly:
+.Bd -literal -offset indent
+dsh.dsm -N PVE:unistd:tag=web uptime
+dsh.dsm -n PVE:unistd:pool=infra,status=running df -h
+dsh.dsm -C PVE -N unistd uptime            # whole cluster
+.Ed
+.Pp
+.Nm dsh.dsm
+treats the first colon of a target as its own context separator, so a filtered
+selector must carry the explicit
+.Ar PVE:
+prefix
+.Pq Ar PVE:cluster:filters ;
+the
+.Fl C Ar PVE
+default applies only to a colon-free target, i.e. a whole cluster named on its
+own.
+.Pp
+.Nm dsh.dsm
+executes the helper from its trusted context directory
+.Pq Pa @libexecdir@/yadsh/context/pve ,
+runs it as
+.Cm pve nodes
+(for
+.Fl n )
+or
+.Cm pve groups
+(for
+.Fl N )
+with the selectors on standard input, and reads the resolved
+.Ar [user@]host[:port]
+endpoints from standard output.  The helper depends only on the Python 3
+standard library; almost all resolution is a single
+.Ar GET /cluster/resources
+call.
+.Sh SELECTORS
+A selector is
+.Ar [user@]cluster:key=value[,key=value...] .
+The
+.Ar cluster
+names a stanza in the configuration (see
+.Sx CONFIGURATION ) .
+Filters are ANDed.  Recognized keys:
+.Bl -tag -width "status" -offset indent
+.It Cm tag
+a guest tag
+.Pq requires VM.Audit on the token
+.It Cm pool
+a resource pool
+.Pq requires Pool.Audit
+.It Cm on
+restrict to guests resident on the named hypervisor node
+.It Cm vmid
+a numeric VM/CT id
+.It Cm name
+an exact guest name
+.It Cm type
+.Ar qemu No or Ar lxc
+.It Cm status
+.Ar running No (default), Ar stopped , No or Ar all
+.It Cm class
+.Ar guest No (default) or Ar node No (the hypervisors)
+.El
+.Pp
+A bare word is shorthand for a tag, so
+.Ar unistd:web
+means
+.Ar unistd:tag=web .
+An empty selector
+.Pq Ar unistd:
+is every running guest.  A leading
+.Ar user@
+sets the ssh login for every host the selector resolves to, overriding the
+configured default and
+.Nm dsh.dsm Ns 's
+.Fl l .
+.Sh CONFIGURATION
+Settings are read from an INI file, in this order, with the user file winning
+key by key:
+.Bl -bullet -offset indent -compact
+.It
+.Pa $XDG_CONFIG_HOME/yadsh/context/PVE.conf
+.Pq else Pa ~/.config/yadsh/context/PVE.conf
+.It
+.Pa @sysconfdir@/yadsh/context/PVE.conf
+.El
+.Pp
+A
+.Ar token_secret
+may appear
+.Em only
+in the user file, which must be mode
+.Ar 0600 ;
+the system file holds non-secret cluster definitions.  A minimal cluster
+stanza:
+.Bd -literal -offset indent
+[unistd]
+url          = https://pve.unistd.com:8006
+token_id     = dsh@pve!yadsh
+token_secret = xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+verify_ssl   = true
+user         = root
+node_user    = root
+; domain     = unistd.com
+.Ed
+.Pp
+.Bl -tag -width "token_secret_command" -compact
+.It Ar url
+the PVE API base, e.g.
+.Ar https://host:8006 .
+.It Ar token_id
+the API token id,
+.Ar USER@REALM!TOKENID .
+.It Ar token_secret
+the token secret (user file, 0600, only).  Alternatives:
+.Ar token_secret_file No = Ar /path
+.Pq a 0600 file ,
+.Ar token_secret_command No = Ar cmd
+.Pq e.g. a Xr pass 1 No lookup ,
+or
+.Ar auth No = Ar local
+on a cluster node.
+.It Ar verify_ssl
+.Ar true
+(default) or
+.Ar false ;
+.Ar ca_file No = Ar /path
+sets a custom CA.
+.It Ar user
+default ssh login for this cluster's hosts.
+.It Ar node_user
+ssh login for
+.Ar class=node
+hosts (defaults to
+.Ar user ) .
+.It Ar domain
+suffix appended to a bare guest name
+.Pq e.g. Ar unistd.com .
+.El
+.Pp
+An optional
+.Ar [cluster.tags]
+section maps a tag to an ssh
+.Ar user Ns Op : Ns Ar port ,
+so resolved hosts carry the right login and port even when the address will not
+match an
+.Xr ssh_config 5
+.Ar Host
+pattern:
+.Bd -literal -offset indent
+[unistd.tags]
+db  = postgres
+net = root:2222
+.Ed
+.Pp
+The login and port for a resolved host are chosen in order: a selector
+.Ar user@ ,
+then a matching
+.Ar [cluster.tags]
+entry, then
+.Ar node_user
+for
+.Ar class=node ,
+then the cluster
+.Ar user .
+.Sh TOKEN PERMISSIONS
+The API token needs
+.Ar VM.Audit
+on
+.Ar /vms
+for the
+.Cm tag
+filter and
+.Ar Pool.Audit
+for the
+.Cm pool
+filter; without them those fields are absent from the API and the corresponding
+filters match nothing.
+.Sh OPS
+.Bl -tag -width capabilities -compact
+.It Cm nodes , Cm groups
+resolve the stdin selectors to endpoints (identical for PVE: the selector is the
+grouping).
+.It Cm capabilities
+print the machine-readable contract
+.Pq Ar name , version , api , ops , keys ;
+offline, no credentials.
+.It Cm version
+print the human version.
+.It Cm help
+print the configuration and usage documentation
+.Pq also the default with no op .
+.El
+.Sh FILES
+.Bl -tag -width "@sysconfdir@/yadsh/context/PVE.conf" -compact
+.It Pa ~/.config/yadsh/context/PVE.conf
+per-user configuration and secrets (0600).
+.It Pa @sysconfdir@/yadsh/context/PVE.conf
+system, non-secret cluster definitions.
+.It Pa @libexecdir@/yadsh/context/pve
+the installed helper.
+.El
+.Sh EXIT STATUS
+.Ex -std pve
+A non-zero exit, with a message on standard error, is a loud failure that aborts
+the
+.Nm dsh.dsm
+run.
+.Sh SEE ALSO
+.Xr dsh.dsm 1 ,
+.Xr dsh 1 ,
+.Xr ssh 1
+.Sh AUTHORS
+.An Larry Lile Aq Mt lile@users.sourceforge.net

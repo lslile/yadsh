@@ -1,5 +1,11 @@
 SUBDIRS = dsh dshbak contrib tests
-		
+# The bundled context helpers (e.g. PVE) serve the dsm dialect's loadable
+# contexts, so they are built and installed only with a dsm build.  Automake
+# still distributes the directory (via DIST_SUBDIRS) from either dialect.
+if DIALECT_DSM
+SUBDIRS += context
+endif
+
 EXTRA_DIST = autogen.sh dsh.spec git-version-gen
 
 DISTCHECK_CONFIGURE_FLAGS = \

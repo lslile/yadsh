@@ -431,5 +431,5 @@ AM_CONDITIONAL([NETGROUP_YP_TEST],
   [test "x$dsh_cv_glibc" = xyes && test "x$have_yp" = xyes])
 
 AC_EXEEXT
-AC_CONFIG_FILES([Makefile dsh/Makefile dshbak/Makefile contrib/Makefile tests/Makefile dsh.spec])
+AC_CONFIG_FILES([Makefile dsh/Makefile dshbak/Makefile contrib/Makefile context/Makefile tests/Makefile dsh.spec])
 AC_OUTPUT

@@ -1,0 +1,41 @@
+#!/bin/sh
+# PVE context helper (context/pve): offline contract surface.  Exercises only
+# the ops that need neither the network nor credentials -- capabilities (the
+# machine contract dsh negotiates against), version, the config docs, and the
+# unknown-op error.  Resolution against a live cluster is validated by hand, not
+# here, since make check must stay hermetic.
+set -e
+
+PVE=${PVE:-../context/pve}
+
+if ! command -v python3 >/dev/null 2>&1; then
+	echo "context-pve: SKIP (no python3)"; exit 77
+fi
+if [ ! -f "$PVE" ]; then
+	echo "context-pve: SKIP (helper not present: $PVE)"; exit 77
+fi
+
+# -- capabilities: the machine contract dsh.dsm negotiates. --------------------
+caps=$(python3 "$PVE" capabilities)
+printf '%s\n' "$caps" | grep -q '^api=1$' || {
+	echo "capabilities: expected api=1"; printf '%s\n' "$caps"; exit 1; }
+printf '%s\n' "$caps" | grep -q '^name=PVE$' || {
+	echo "capabilities: expected name=PVE"; exit 1; }
+printf '%s\n' "$caps" | grep -q '^ops=nodes,groups$' || {
+	echo "capabilities: expected ops=nodes,groups"; exit 1; }
+printf '%s\n' "$caps" | grep -q '^keys=.*tag.*pool.*' || {
+	echo "capabilities: expected a keys= line"; exit 1; }
+
+# -- version: human line naming the helper and protocol. -----------------------
+python3 "$PVE" version | grep -qi 'pve' || { echo "version: no pve"; exit 1; }
+
+# -- help (and a bare run) print the configuration documentation. --------------
+python3 "$PVE" help | grep -q 'PVE.conf' || { echo "help: no config docs"; exit 1; }
+python3 "$PVE" | grep -qi 'token_secret' || { echo "bare: no config docs"; exit 1; }
+
+# -- an unknown op fails loud. -------------------------------------------------
+if python3 "$PVE" bogus >/dev/null 2>&1; then
+	echo "unknown op: expected failure"; exit 1
+fi
+
+echo "context-pve: OK"

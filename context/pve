@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+# yadsh PVE context helper (T15).  Resolves Proxmox VE guests and nodes into
+# ssh endpoints for dsh.dsm's loadable-context mechanism.
+#
+# Protocol (spoken to dsh.dsm): invoked as `pve <op>`; selectors arrive on
+# stdin, one per line; resolved "[user@]host[:port]" endpoints are written to
+# stdout, one per line; a non-zero exit with a message on stderr is a loud
+# failure.  Ops: capabilities (machine, offline), version, nodes, groups (both
+# resolve selectors), and help/usage (and a bare run) print configuration docs.
+#
+# Dependencies: the Python 3 standard library only (urllib + json + ssl +
+# configparser).  No proxmoxer, no requests -- a single GET of
+# /api2/json/cluster/resources answers every v1 filter.
+#
+# Selector grammar (helper-private, opaque to dsh):
+#   [user@]<cluster>:<k=v>[,<k=v>...]
+# Filters are ANDed.  Keys: tag pool on vmid name type status class.  Defaults:
+# class=guest, status=running.  A bare word (PVE:c:web) means tag=web.  See the
+# dsh.context.pve(1) man page, or run this program with no arguments.
+
+import configparser
+import json
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.request
+
+API = 1
+VERSION = "1.0.0"
+KEYS = ("tag", "pool", "on", "vmid", "name", "type", "status", "class")
+
+PROG = "pve"
+
+
+def die(msg):
+    sys.stderr.write("%s: %s\n" % (PROG, msg))
+    sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+#
+# Per-cluster stanzas are read from, in order, the user's config then the
+# system config; the user file wins key by key and is the only place a secret
+# may live.  (dsh.dsm runs this helper as the invoking user, so the user path
+# resolves to that user's home.)
+# ---------------------------------------------------------------------------
+
+def config_paths():
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg and os.path.isabs(xdg):
+        user = os.path.join(xdg, "yadsh", "context", "PVE.conf")
+    else:
+        home = os.environ.get("HOME")
+        user = (os.path.join(home, ".config", "yadsh", "context", "PVE.conf")
+                if home else None)
+    system = "/etc/yadsh/context/PVE.conf"
+    return [p for p in (system, user) if p]
+
+
+def load_config():
+    cp = configparser.ConfigParser()
+    secret_files = []
+    # Read system first, then user, so user values override (ConfigParser.read
+    # applies files left to right).  Remember which files are world-reachable
+    # so we can refuse a secret that sits in a loosely-permissioned file.
+    for path in config_paths():
+        if os.path.exists(path):
+            cp.read(path)
+            secret_files.append(path)
+    return cp, secret_files
+
+
+def require_private(path):
+    """A file carrying a secret must be mode 0600-ish (no group/other bits)."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return
+    if mode & 0o077:
+        die("%s is group- or world-accessible; a file holding a token_secret "
+            "must be mode 0600" % path)
+
+
+def cluster_section(cp, cluster):
+    if cp.has_section(cluster):
+        return cp[cluster]
+    die("no [%s] stanza in %s (run '%s' with no arguments for the config "
+        "format)" % (cluster, " or ".join(config_paths()), PROG))
+
+
+def resolve_secret(cp, cluster, sect):
+    """Return the token secret for a cluster, enforcing 0600 on its source."""
+    if "token_secret" in sect:
+        # Find which config file actually defined it, to check its mode.
+        for path in config_paths():
+            if not os.path.exists(path):
+                continue
+            probe = configparser.ConfigParser()
+            probe.read(path)
+            if probe.has_section(cluster) and "token_secret" in probe[cluster]:
+                require_private(path)
+        return sect["token_secret"]
+    cmd = sect.get("token_secret_command")
+    if cmd:
+        import subprocess
+        try:
+            out = subprocess.run(cmd, shell=True, capture_output=True,
+                                 text=True, timeout=30)
+        except Exception as e:                      # noqa: BLE001
+            die("token_secret_command for [%s] failed: %s" % (cluster, e))
+        if out.returncode != 0:
+            die("token_secret_command for [%s] exited %d: %s"
+                % (cluster, out.returncode, out.stderr.strip()))
+        return out.stdout.strip()
+    f = sect.get("token_secret_file")
+    if f:
+        require_private(f)
+        try:
+            with open(f) as fh:
+                return fh.read().strip()
+        except OSError as e:
+            die("cannot read token_secret_file for [%s]: %s" % (cluster, e))
+    if sect.get("auth") == "local":
+        return None                                 # on-node, no secret here
+    die("[%s] has no token_secret, token_secret_file, token_secret_command "
+        "or auth=local" % cluster)
+
+
+# ---------------------------------------------------------------------------
+# PVE API
+# ---------------------------------------------------------------------------
+
+def api_get(sect, cluster, token_id, secret, path):
+    url = sect.get("url")
+    if not url:
+        die("[%s] has no url" % cluster)
+    url = url.rstrip("/") + "/api2/json" + path
+    req = urllib.request.Request(url)
+    if secret is not None:
+        if not token_id:
+            die("[%s] has a token_secret but no token_id" % cluster)
+        req.add_header("Authorization",
+                       "PVEAPIToken=%s=%s" % (token_id, secret))
+    verify = sect.get("verify_ssl", "true").strip().lower() not in (
+        "0", "false", "no", "off")
+    ctx = ssl.create_default_context()
+    ca = sect.get("ca_file") or sect.get("tls_ca")
+    if ca:
+        ctx.load_verify_locations(ca)
+    if not verify:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8")).get("data", [])
+    except urllib.error.HTTPError as e:
+        die("%s: HTTP %s from the PVE API (token perms or url?)"
+            % (cluster, e.code))
+    except Exception as e:                          # noqa: BLE001
+        die("%s: cannot reach the PVE API: %s" % (cluster, e))
+
+
+# ---------------------------------------------------------------------------
+# Selector parsing and matching
+# ---------------------------------------------------------------------------
+
+def parse_selector(sel):
+    """[user@]<cluster>:<k=v>,...  ->  (user_or_None, cluster, {k: v})."""
+    user = None
+    if "@" in sel.split(":", 1)[0]:
+        user, sel = sel.split("@", 1)
+    # A colon-free selector is just a cluster name (every running guest); this
+    # lets "-C PVE -N <cluster>" work, since dsh treats the first colon of a
+    # token as its own context separator.  "cluster:k=v,..." adds filters.
+    if ":" in sel:
+        cluster, rest = sel.split(":", 1)
+    else:
+        cluster, rest = sel, ""
+    if not cluster:
+        die("selector %r has an empty cluster name" % sel)
+    filt = {"class": "guest", "status": "running"}
+    rest = rest.strip()
+    if rest:
+        for part in rest.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if "=" in part:
+                k, v = part.split("=", 1)
+                k = k.strip()
+                if k not in KEYS:
+                    die("unknown selector key %r (valid: %s)"
+                        % (k, " ".join(KEYS)))
+                filt[k] = v.strip()
+            else:
+                filt["tag"] = part            # bare word is a tag
+    return user, cluster, filt
+
+
+def guest_tags(res):
+    return [t for t in (res.get("tags") or "").replace(",", " ").split() if t]
+
+
+def matches(res, filt, is_node):
+    if filt.get("class") == "node":
+        if not is_node:
+            return False
+    else:
+        if is_node:
+            return False
+        status = filt.get("status")
+        if status and status != "all" and res.get("status") != status:
+            return False
+    for k, v in filt.items():
+        if k in ("class", "status"):
+            continue
+        if k == "tag":
+            if v not in guest_tags(res):
+                return False
+        elif k == "on":
+            if res.get("node") != v:
+                return False
+        elif k == "vmid":
+            if str(res.get("vmid")) != v:
+                return False
+        elif k == "pool":
+            if res.get("pool") != v:
+                return False
+        elif k == "name":
+            if res.get("name") != v:
+                return False
+        elif k == "type":
+            if res.get("type") != v:
+                return False
+    return True
+
+
+def tag_overrides(cp, cluster):
+    """Map tag -> (user, port) from an optional [<cluster>.tags] section."""
+    out = {}
+    sec = cluster + ".tags"
+    if cp.has_section(sec):
+        for tag, val in cp[sec].items():
+            port = None
+            if ":" in val:
+                val, port = val.rsplit(":", 1)
+            out[tag] = (val or None, port or None)
+    return out
+
+
+def endpoint(res, is_node, sect, tagmap, sel_user):
+    """Build the [user@]host[:port] line for one matched resource."""
+    if is_node:
+        host = res.get("node")
+    else:
+        host = res.get("name") or res.get("node")
+        suffix = sect.get("domain")
+        if suffix and host and "." not in host:
+            host = host + "." + suffix.strip(".")
+    if not host:
+        return None
+
+    # user/port precedence: selector user@ > tag map > class=node default >
+    # cluster default; port only from a tag map.
+    user = sel_user
+    port = None
+    if user is None:
+        for t in guest_tags(res):
+            if t in tagmap:
+                tu, tp = tagmap[t]
+                user = user or tu
+                port = port or tp
+                if user:
+                    break
+    if user is None and is_node:
+        user = sect.get("node_user") or sect.get("user")
+    if user is None:
+        user = sect.get("user")
+
+    line = host
+    if user:
+        line = "%s@%s" % (user, line)
+    if port:
+        line = "%s:%s" % (line, port)
+    return line
+
+
+# ---------------------------------------------------------------------------
+# Ops
+# ---------------------------------------------------------------------------
+
+def op_resolve(selectors):
+    cp, _ = load_config()
+    out_lines = []
+    for sel in selectors:
+        sel = sel.strip()
+        if not sel or sel.startswith("#"):
+            continue
+        sel_user, cluster, filt = parse_selector(sel)
+        sect = cluster_section(cp, cluster)
+        token_id = sect.get("token_id")
+        secret = resolve_secret(cp, cluster, sect)
+        tagmap = tag_overrides(cp, cluster)
+        want_node = filt.get("class") == "node"
+        for res in api_get(sect, cluster, token_id, secret,
+                           "/cluster/resources"):
+            rtype = res.get("type")
+            is_node = (rtype == "node")
+            if want_node != is_node:
+                continue
+            if not matches(res, filt, is_node):
+                continue
+            line = endpoint(res, is_node, sect, tagmap, sel_user)
+            if line:
+                out_lines.append(line)
+    # de-duplicate while preserving order
+    seen = set()
+    for line in out_lines:
+        if line not in seen:
+            seen.add(line)
+            print(line)
+
+
+def op_capabilities():
+    print("name=PVE")
+    print("version=%s" % VERSION)
+    print("api=%d" % API)
+    print("ops=nodes,groups")
+    print("keys=%s" % ",".join(KEYS))
+
+
+def op_version():
+    print("%s %s (yadsh PVE context helper, protocol api %d)"
+          % (PROG, VERSION, API))
+
+
+DOCS = """\
+yadsh PVE context helper -- configuration and usage
+
+This program is run by dsh.dsm to resolve Proxmox VE guests and nodes into ssh
+targets.  You normally invoke it through dsh, e.g.:
+
+    dsh.dsm -N PVE:unistd:tag=web uptime
+    dsh.dsm -n PVE:unistd:pool=infra,status=running df -h
+    dsh.dsm -C PVE -N unistd uptime            # whole cluster
+
+Note: dsh treats the first colon of a target as its own context separator, so a
+filtered selector must use the explicit PVE: prefix (PVE:cluster:filters).  The
+-C PVE default is for colon-free targets, i.e. a whole cluster by name.
+
+CONFIGURATION
+  Per-cluster settings live in an INI file, read from (user wins, key by key):
+    $XDG_CONFIG_HOME/yadsh/context/PVE.conf   (else ~/.config/yadsh/context/PVE.conf)
+    /etc/yadsh/context/PVE.conf
+  A token_secret may appear ONLY in the user file, which must be mode 0600;
+  /etc holds non-secret cluster definitions.  Minimal stanza:
+
+    [unistd]
+    url          = https://pve.unistd.com:8006
+    token_id     = dsh@pve!yadsh          ; USER@REALM!TOKENID
+    token_secret = xxxxxxxx-xxxx-....      ; the API token secret (0600 file only)
+    verify_ssl   = true                    ; false to skip TLS verification
+    ; ca_file    = /etc/pki/pve-ca.pem      ; custom CA, optional
+    user         = root                    ; default ssh login for this cluster
+    node_user    = root                    ; ssh login for class=node hosts
+    ; domain     = unistd.com               ; suffix appended to bare guest names
+
+  Instead of an inline token_secret you may use token_secret_file = /path (a
+  0600 file) or token_secret_command = <shell> (e.g. a pass/vault lookup), or
+  auth = local on a cluster node.
+
+  Optionally map tags to an ssh user and port (user[:port]) so resolved hosts
+  carry the right login even when their address will not match your ssh_config:
+
+    [unistd.tags]
+    db  = postgres
+    net = root:2222
+
+  The PVE API token needs VM.Audit on /vms (for the 'tags' filter) and
+  Pool.Audit (for the 'pool' filter); without them those fields are dropped.
+
+SELECTOR GRAMMAR  ( [user@]<cluster>:<k=v>[,<k=v>...] )
+  Filters are ANDed.  Keys: tag pool on vmid name type status class.
+  Defaults: class=guest, status=running (use status=all to include stopped).
+  class=node selects the hypervisors instead of guests; on=<node> restricts
+  guests to one hypervisor.  A bare word (PVE:unistd:web) means tag=web.  A
+  leading user@ sets the ssh login for every host the selector resolves to.
+
+See dsh.context.pve(1) for the full description.
+"""
+
+
+def main(argv):
+    op = argv[1] if len(argv) > 1 else "help"
+    if op == "capabilities":
+        op_capabilities()
+    elif op == "version":
+        op_version()
+    elif op in ("nodes", "groups"):
+        op_resolve(sys.stdin.read().splitlines())
+    elif op in ("help", "usage", "-h", "--help"):
+        sys.stdout.write(DOCS)
+    else:
+        die("unknown op %r (nodes, groups, capabilities, version, help)" % op)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
