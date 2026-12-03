@@ -38,6 +38,9 @@
 .Op Fl n Ar node_list
 .Op Fl N Ar nodegroups
 .Op Fl a
+.Op Fl d Ar device_list
+.Op Fl D Ar devicegroups
+.Op Fl A
 .Op Fl C Ar context
 .Op Fl f Ar fanout
 .Op Fl t Ar timeout
@@ -54,7 +57,9 @@
 .Op Fl L
 .Op Fl l Ar user
 .Op Fl o Dq Ar node_options
+.Op Fl O Dq Ar device_options
 .Op Fl r Ar node_remote_shell
+.Op Fl Fl device-rsh Ar device_remote_shell
 .Op Fl S Ar csh|tcsh|sh|ksh
 .Op Fl X Op Ar env_list
 .Op Fl e
@@ -88,6 +93,26 @@ If no targets are given on the command line, the file named by
 is read instead (one target per line; blank lines and lines beginning with
 .Ql #
 are ignored).
+.Pp
+Device targets are a second, parallel class, named with
+.Fl d
+(a device list),
+.Fl D
+(device groups on
+.Ev DSH_DEVICEGROUP_PATH ) ,
+and
+.Fl A
+(every device group), with
+.Ev DSH_DEVICE_LIST
+as the file fallback.  Nodes and devices may be combined in one run; a name may
+not be both.  A device is reached by its own remote shell
+.Pq Fl Fl device-rsh , Ev DSH_DEVICE_RSH
+and the command is sent as a single line with none of the node shell setup
+.Pq no Ev DSH_PATH No or locale export, and no Fl e Ns / Ns Fl E No file distribution ,
+so a device may be network equipment whose
+.Dq shell
+is a vendor CLI.  See
+.Sx CONTEXTS .
 .Pp
 A target token may contain a single bracketed numeric range or list, for
 example
@@ -135,6 +160,22 @@ Add every node in every group found on
 .Ev DSH_NODEGROUP_PATH .
 A group name present in more than one directory is taken from the first, as with
 .Fl N .
+.It Fl d Ar device_list
+A comma- or space-separated list of device targets, with optional bracket
+ranges; the device-class analog of
+.Fl n .
+May be given more than once; the lists are unioned.
+.It Fl D Ar devicegroups
+Device group names, each looked up as a file on
+.Ev DSH_DEVICEGROUP_PATH
+(a yadsh extension; the IBM DSH context has no device groups).  The device-class
+analog of
+.Fl N .
+.It Fl A
+Add every device in every group found on
+.Ev DSH_DEVICEGROUP_PATH ;
+the device analog of
+.Fl a .
 .It Fl C Ar context
 Select the default context used to resolve target names.  A context names a
 resolution scheme: the built-in
@@ -231,13 +272,22 @@ Run the remote command as
 .Ar user
 rather than the local user name.
 .It Fl o Dq Ar node_options
-Options to pass to the remote shell command.  Quote them so they are not
-parsed as
+Options to pass to the remote shell command for node targets.  Quote them so
+they are not parsed as
 .Nm
 options.
+.It Fl O Dq Ar device_options
+Options to pass to the remote shell command for device targets, overriding
+.Ev DSH_DEVICE_OPTS .
+Quoted as for
+.Fl o .
 .It Fl r Ar node_remote_shell
 The remote shell command used to reach node targets, overriding
 .Ev DSH_NODE_RSH .
+.It Fl Fl device-rsh Ar device_remote_shell
+The remote shell command used to reach device targets, overriding
+.Ev DSH_DEVICE_RSH
+(default: the same remote shell as for nodes).  There is no short form.
 .It Fl S Ar csh|tcsh|sh|ksh
 Remote shell syntax used when exporting
 .Ev DSH_PATH
@@ -345,6 +395,31 @@ The remote shell command for node targets.  Overridden by
 .It Ev DSH_NODE_OPTS
 Options for the remote shell command.  Overridden by
 .Fl o .
+.It Ev DSH_DEVICE_LIST
+A file of device targets, one per line, used when no
+.Fl d , Fl D No or Fl A
+is given; the device analog of
+.Ev DSH_NODE_LIST .
+.It Ev DSH_DEVICEGROUP_PATH
+A colon-separated list of directories holding device group files, searched by
+.Fl D
+and
+.Fl A ;
+the device analog of
+.Ev DSH_NODEGROUP_PATH .
+When unset it falls back to the user's
+.Pa $XDG_CONFIG_HOME/yadsh/devices
+.Pq or Pa ~/.config/yadsh/devices
+then the compile-time system directory
+.Pq Pa SYSCONFDIR/yadsh/devices , Ar set by Fl Fl with-devicegroup-path .
+A yadsh extension: the IBM DSH context has no device groups.
+.It Ev DSH_DEVICE_RSH
+The remote shell command for device targets.  Overridden by
+.Fl Fl device-rsh .
+Defaults to the node remote shell.
+.It Ev DSH_DEVICE_OPTS
+Options for the device remote shell command.  Overridden by
+.Fl O .
 .It Ev DSH_NODE_RCP
 The remote copy program used by
 .Fl e
@@ -375,8 +450,9 @@ that pairs with the remote shell; if none is found,
 .Fl e Ns / Ns Fl E
 is an error.
 .It Ev DSH_DEVICE_RCP
-The remote copy program for device targets.  Device targets are not yet
-implemented (see
+The remote copy program for device targets.  Device file distribution
+.Pq Fl e Ns / Ns Fl E No to devices
+is not implemented (see
 .Sx COMPATIBILITY ) ,
 so this variable is currently unused.
 .It Ev DSH_ENVIRONMENT
@@ -556,22 +632,28 @@ partial target set.  See the per-helper manual pages, e.g.
 .Xr dsh.context.pve 1 .
 .Sh COMPATIBILITY
 .Nm
-follows the node-side grammar of the IBM AIX DSM
+follows the IBM AIX DSM
 .Nm dsh
-command.  Device targets
-.Pq Fl d , Fl D Ns / Ns Fl Fl devicegroups , Fl O , Fl A
-and the IBM DSM/CSM/NIM reporting and monitoring infrastructure are not
-implemented; they have no backend on a generic host, and are rejected as
-unknown options rather than silently accepted.
+command grammar for both node and device targets
+.Pq Fl n , Fl N , Fl a , Fl d , Fl D , Fl A , Fl o , Fl O , Fl r , Fl Fl device-rsh .
+The IBM DSM/CSM/NIM reporting and monitoring infrastructure is not implemented;
+it has no backend on a generic host, and its options are rejected as unknown
+rather than silently accepted.
 .Pp
 The context mechanism
 .Pq Fl C , Ar per-target No prefix, Sx CONTEXTS
 is a yadsh extension: the built-in
 .Ar DSH
-context and the loadable helper contexts have no IBM DSM counterpart.  Device
-contexts
-.Pq Fl D No and a device path
-remain unimplemented, consistent with the device-target omission above.
+context and the loadable helper contexts have no IBM DSM counterpart.  So too is
+the built-in device-group support
+.Pq Fl D , Fl A , Ev DSH_DEVICEGROUP_PATH :
+the IBM DSH context has no device groups.  For devices, v1 resolves only through
+the built-in
+.Ar DSH
+context; a loadable device-context helper is not yet supported, so a non-DSH
+context prefix on a
+.Fl d Ns / Ns Fl D
+target fails loud.
 .Pp
 Local-script execution
 .Pq Fl e
@@ -579,9 +661,11 @@ and environment-file export
 .Pq Fl E
 ship files to node targets with the node copy program
 .Pq Ev DSH_NODE_RCP .
-Device targets, and so
+Device file distribution, and so
 .Ev DSH_DEVICE_RCP ,
-are not implemented.  As with IBM
+is not implemented
+.Pq Fl e No is rejected with device targets .
+As with IBM
 .Nm ,
 the files copied to
 .Pa /tmp

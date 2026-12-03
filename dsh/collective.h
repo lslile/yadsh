@@ -45,6 +45,13 @@ typedef struct member
 	 */
 	char		*user,
 			*port;
+	/*
+	 * Target class (T16).  A device target (dsh.dsm -d/-D/-A) is reached by
+	 * its own remote shell with the command as a raw CLI line, so the engine
+	 * selects the device reach template and skips the node shell setup for it.
+	 * 0 = node (always, for the PSSP dialect and every -n/-N/-a target).
+	 */
+	int		 is_device;
 	int		 responding;
         struct member   *prev,
                         *next;
@@ -52,6 +59,7 @@ typedef struct member
 
 int collective_parse(const struct invocation *, char *, char);
 int collective_add_member(const struct invocation *, char *);
+void collective_set_class(int is_device);	/* T16: class of subsequent adds */
 int collective_drop_member(struct member *);
 int collective_display(const struct invocation *);
 int collective_add_file(const struct invocation *, FILE *);

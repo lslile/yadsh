@@ -117,6 +117,22 @@ struct invocation
 	char	 *login_user;	/* DSM global -l, emitted per-member by the engine */
 	char	 *rsh_port_opt;	/* remote-shell port flag ("-p"), or NULL */
 	char	 *copy_port_opt;/* copy-program port flag ("-P"), or NULL */
+
+	/*
+	 * T16 device targets (dsh.dsm -d/-D/-A).  A device is reached by its own
+	 * remote shell and the command is a raw CLI line, so device members use a
+	 * SEPARATE reach template built from the device remote shell and options
+	 * and WITHOUT the node shell setup (no DSH_PATH/locale export, no -e/-E
+	 * file distribution).  The engine picks the template per member by its
+	 * is_device class.  device_remote_argv is NULL when the run has no device
+	 * targets; the PSSP dialect never sets it.  Like remote_argv, it carries
+	 * one reserved NULL host slot that the engine fills with the effective
+	 * [-l user] [port] host for each device member.
+	 */
+	char	**device_remote_argv;	/* device reach template, NULL host slot */
+	int	  device_remote_argc;	/* element count (excludes NULL terminator) */
+	char	 *device_rsh_port_opt;	/* device remote-shell port flag, or NULL */
+	char	 *device_collective_arg;/* device target list (parsed as is_device) */
 };
 
 /*
@@ -126,6 +142,14 @@ struct invocation
  * every dialect parser; implemented in invocation.c.
  */
 void push_remote_argv(struct invocation *inv, char *argument);
+
+/*
+ * Append one argument to inv->device_remote_argv (T16), the device reach
+ * template, keeping it NULL-terminated.  As with push_remote_argv a NULL
+ * argument reserves the host slot the engine fills.  Shared by the dialect
+ * parsers; implemented in invocation.c.
+ */
+void push_device_argv(struct invocation *inv, char *argument);
 
 /*
  * Append one word to inv->copy_argv, the -e/-E copy-command prefix (program

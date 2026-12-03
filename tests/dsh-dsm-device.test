@@ -1,0 +1,107 @@
+#!/bin/sh
+# dsh.dsm (DSM dialect) T16: device targets (-d/-D/-A).  A device is reached by
+# its own remote shell (--device-rsh / DSH_DEVICE_RSH) with the command sent as
+# a raw CLI line -- no DSH_PATH/locale export, no -e/-E file distribution -- and
+# built-in device groups come from DSH_DEVICEGROUP_PATH.  Nodes and devices may
+# be combined in one run; a name cannot be both.  The remote shell is a fake
+# that prints its argv (named with "ssh" so the port flag is offered), so we can
+# confirm what reached exec for each class.
+set -e
+
+DSH=${DSH:-../dsh/dsh.dsm}
+
+unset LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY \
+      LC_NUMERIC LC_TIME LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE \
+      LC_MEASUREMENT LC_IDENTIFICATION 2>/dev/null || true
+unset DSH_NODEGROUP_PATH DSH_DEVICEGROUP_PATH DSH_NODE_RSH DSH_DEVICE_RSH \
+      DSH_NODE_OPTS DSH_DEVICE_OPTS DSH_NODE_LIST DSH_DEVICE_LIST DSH_CONTEXT \
+      DSH_PATH
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# argv-dumping fake remote shells (names contain "ssh" so -p is offered).
+SSH="$WORK/fake-ssh"
+cat > "$SSH" <<'EOF'
+#!/bin/sh
+printf 'ARGV:'
+for a in "$@"; do printf '%s|' "$a"; done
+printf '\n'
+EOF
+chmod +x "$SSH"
+# a non-ssh device remote shell (no port option) for the port fail-loud case.
+RSH="$WORK/fake-rsh"
+cp "$SSH" "$RSH"
+
+DEV="$WORK/dev"; mkdir -p "$DEV"
+printf '127.0.0.3:2222\n' > "$DEV/switches"	# device group w/ a port
+
+dev() { "$DSH" --device-rsh "$SSH" "$@" 2>/dev/null | sed -n 's/.*ARGV://p'; }
+
+# -- -d literal device: raw CLI command, NO shell-setup words before it. -------
+a=$(dev -d 127.0.0.1 show ver)
+case "$a" in
+  127.0.0.1\|show\|ver\|) : ;;
+  *) echo "device literal: expected '127.0.0.1|show|ver|', got '$a'"; exit 1;; esac
+
+# -- -D device group with a :port -> the device remote shell's -p flag. --------
+a=$(DSH_DEVICEGROUP_PATH="$DEV" dev -D switches uptime)
+case "$a" in
+  -p\|2222\|127.0.0.3\|uptime\|) : ;;
+  *) echo "device group port: expected '-p 2222 127.0.0.3 uptime', got '$a'"; exit 1;; esac
+
+# -- node + device in one run: the node gets shell setup (a locale export), the
+#    device is raw.  Set LANG so the node line carries a setup word the device
+#    line must not. ------------------------------------------------------------
+out=$(LANG=C "$DSH" -r "$SSH" --device-rsh "$SSH" -n 127.0.0.1 -d 127.0.0.2 id \
+      2>/dev/null)
+printf '%s\n' "$out" | grep -q 'ARGV:127\.0\.0\.2|id|$' || {
+	echo "mix: device line not raw (should be host+command only): $out"; exit 1; }
+printf '%s\n' "$out" | grep '127\.0\.0\.1' | grep -q 'LANG' || {
+	echo "mix: node line should carry the locale setup: $out"; exit 1; }
+printf '%s\n' "$out" | grep '127\.0\.0\.2' | grep -q 'LANG' && {
+	echo "mix: device line must NOT carry shell setup: $out"; exit 1; }
+true
+
+# -- a name given as both a node and a device is deduplicated (one survives). --
+n=$("$DSH" -r "$SSH" --device-rsh "$SSH" -n 127.0.0.1 -d 127.0.0.1 true 2>/dev/null \
+    | grep -c '127\.0\.0\.1')
+[ "$n" = 1 ] || { echo "dedup across class: expected 1 line, got $n"; exit 1; }
+
+# -- a devices-only run (no -n/-N/-a) works. -----------------------------------
+a=$(dev -d 127.0.0.1 hostname)
+case "$a" in 127.0.0.1\|hostname\|) : ;;
+  *) echo "devices-only: expected '127.0.0.1|hostname|', got '$a'"; exit 1;; esac
+
+# -- -e (local script) with device targets fails loud. ------------------------
+if "$DSH" --device-rsh "$SSH" -d 127.0.0.1 -e ./x.sh >/dev/null 2>&1; then
+	echo "-e with devices: expected failure"; exit 1; fi
+
+# -- a :port with a device remote shell that has no port option fails loud. ----
+if DSH_DEVICEGROUP_PATH="$DEV" "$DSH" --device-rsh "$RSH" -D switches up \
+    >/dev/null 2>&1; then
+	echo "device port without port option: expected failure"; exit 1; fi
+
+# -- a non-DSH context prefix on a device token fails loud (v1: no helpers). ---
+if "$DSH" --device-rsh "$SSH" -d FOO:x true >/dev/null 2>&1; then
+	echo "device helper context: expected failure"; exit 1; fi
+
+# -- the device remote shell defaults to the node shell (-r), not the compiled
+#    default: with only -r (no --device-rsh) the device is still reached via the
+#    fake shell, which prints ARGV.  (A compiled-in default would try a real
+#    ssh/rsh and print no ARGV line.) -------------------------------------------
+a=$("$DSH" -r "$SSH" -d 127.0.0.1 whoami 2>/dev/null | sed -n 's/.*ARGV://p')
+case "$a" in 127.0.0.1\|whoami\|) : ;;
+  *) echo "device inherits -r node shell: expected '127.0.0.1|whoami|', got '$a'"
+     exit 1;; esac
+
+# -- a devices-only run does not run node file distribution: even with
+#    DSH_ENVIRONMENT set and no copy program findable (empty PATH), it must not
+#    fail -- devices never ship files. ------------------------------------------
+a=$(PATH= DSH_ENVIRONMENT=/no/such/file "$DSH" --device-rsh "$SSH" -d 127.0.0.1 ok \
+    2>/dev/null | sed -n 's/.*ARGV://p')
+case "$a" in 127.0.0.1\|ok\|) : ;;
+  *) echo "devices-only + DSH_ENVIRONMENT should skip node file-dist, got '$a'"
+     exit 1;; esac
+
+echo "dsh-dsm-device: OK"

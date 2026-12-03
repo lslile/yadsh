@@ -96,6 +96,38 @@ push_remote_argv(struct invocation *inv, char *argument)
 }
 
 /*
+ * Append one argument to inv->device_remote_argv (T16 device reach template),
+ * keeping it NULL-terminated.  Mirrors push_remote_argv exactly, including the
+ * NULL-argument reserved host slot the engine fills per device member.
+ */
+void
+push_device_argv(struct invocation *inv, char *argument)
+{
+	char **tmp;
+
+	if ((tmp = (char **)malloc(sizeof(char *) * (inv->device_remote_argc + 2)))
+	    == NULL)
+	{
+		perror("Unable to allocate device arguments - malloc");
+		exit(1);
+	}
+	memset(tmp, '\0', sizeof(char *) * (inv->device_remote_argc + 2));
+
+	if (inv->device_remote_argv)
+	{
+		memcpy(tmp, inv->device_remote_argv,
+		    inv->device_remote_argc * sizeof(char *));
+		free(inv->device_remote_argv);
+	}
+	inv->device_remote_argv = tmp;
+
+	if (argument)
+		inv->device_remote_argv[inv->device_remote_argc] = strdup(argument);
+
+	inv->device_remote_argc++;
+}
+
+/*
  * Append one word to inv->copy_argv (the -e/-E copy-command prefix), keeping it
  * NULL-terminated.  Mirrors push_remote_argv; shared so a dialect parser never
  * reimplements the grow.  A NULL word is not stored (there is no reserved slot
@@ -201,5 +233,27 @@ invocation_free(struct invocation *inv)
 	{
 		free(inv->login_user);
 		inv->login_user = (char *)NULL;
+	}
+
+	/* T16 device reach template + device target list.  device_rsh_port_opt
+	 * is a static literal (like rsh_port_opt) and must not be freed. */
+	if (inv->device_remote_argv)
+	{
+		for (i = 0; i < inv->device_remote_argc; i++)
+		{
+			if (inv->device_remote_argv[i])
+			{
+				free(inv->device_remote_argv[i]);
+				inv->device_remote_argv[i] = (char *)NULL;
+			}
+		}
+		free(inv->device_remote_argv);
+		inv->device_remote_argv = (char **)NULL;
+	}
+	inv->device_remote_argc = 0;
+	if (inv->device_collective_arg)
+	{
+		free(inv->device_collective_arg);
+		inv->device_collective_arg = (char *)NULL;
 	}
 }

@@ -395,7 +395,8 @@ main(int argc, char **argv)
 	 * is "-", else the $WCOLL file.  This wires the parsed source to the
 	 * engine's collective loader; neither side looks at argv again.
 	 */
-	if (!inv.collective_arg && ((wcoll = getenv("WCOLL")) == NULL))
+	if (!inv.collective_arg && !inv.device_collective_arg
+	    && ((wcoll = getenv("WCOLL")) == NULL))
 	{
 		print_error("working collective not set.\n");
 		exit(1);
@@ -411,7 +412,9 @@ main(int argc, char **argv)
 			debug_msg("loading collective from stdin\n");
 			collective_add_stdin(&inv, stdin);
 		}
-	} else {
+	} else if (!inv.device_collective_arg) {
+		/* No node source and no device targets: the PSSP WCOLL fallback.
+		 * A DSM run with only -d/-D devices skips this and loads them below. */
 		FILE	*file = stdin;
 		debug_msg("loading collective from WCOLL=%s\n", wcoll);
 		if ((file = fopen(wcoll, "r")) == NULL)
@@ -420,6 +423,17 @@ main(int argc, char **argv)
 			return 1;
 		}
 		collective_add_file(&inv, file);
+	}
+
+	/* T16: device targets (dsh.dsm -d/-D/-A) join the same collective, tagged
+	 * as the device class so the engine reaches them through the device
+	 * template.  The DSM parser pre-resolved them to a comma-separated list. */
+	if (inv.device_collective_arg)
+	{
+		debug_msg("loading device collective\n");
+		collective_set_class(1);
+		collective_parse(&inv, inv.device_collective_arg, ',');
+		collective_set_class(0);
 	}
 
 	if (inv.quiet)

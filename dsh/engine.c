@@ -66,7 +66,9 @@ static struct member		*g_cur;		/* next target to dispatch */
 static int			 g_quiet;
 static int			 g_timeout;	/* seconds, 0 = wait forever */
 static int			 g_argc;
-static char			**g_argv;	/* template; NULL slot = hostname */
+static char			**g_argv;	/* node template; NULL slot = hostname */
+static int			 g_dev_argc;	/* T16 device reach template (-d/-D) */
+static char			**g_dev_argv;	/* NULL when the run has no devices */
 static int			 g_rc;		/* failed-target count */
 static int			 g_notify_tty;	/* -i given and stdin is a tty */
 
@@ -367,22 +369,29 @@ static char **
 build_argv(const struct member *m, const char *name)
 {
 	const struct invocation	*inv = g_inv;
+	/* A device member reaches through the device template and the device
+	 * remote-shell port flag; a node member through the node template.  Both
+	 * carry one NULL host slot the loop fills with the effective user/port/host. */
+	int		  tmpl_argc = m->is_device ? g_dev_argc : g_argc;
+	char		**tmpl_argv = m->is_device ? g_dev_argv : g_argv;
 	const char	*euser = (m->user != (char *)NULL) ? m->user
 			       : inv->login_user;
-	const char	*popt  = (m->port != (char *)NULL) ? inv->rsh_port_opt
+	const char	*popt  = (m->port != (char *)NULL)
+			       ? (m->is_device ? inv->device_rsh_port_opt
+					       : inv->rsh_port_opt)
 			       : (char *)NULL;
 	int		 extra = (euser ? 2 : 0) + (popt ? 2 : 0);
 	char		**av;
 	int		  i, j;
 
-	if ((av = (char **)malloc((g_argc + extra + 1) * sizeof(*av)))
+	if ((av = (char **)malloc((tmpl_argc + extra + 1) * sizeof(*av)))
 	    == (char **)NULL)
 		return (char **)NULL;
-	for (i = 0, j = 0; i < g_argc; i++)
+	for (i = 0, j = 0; i < tmpl_argc; i++)
 	{
-		if (g_argv[i] != (char *)NULL)
+		if (tmpl_argv[i] != (char *)NULL)
 		{
-			av[j++] = g_argv[i];
+			av[j++] = tmpl_argv[i];
 			continue;
 		}
 		if (euser)
@@ -472,7 +481,7 @@ run_target(struct member *m)
 	 * failed and skips the command (never a silent partial distribution); an
 	 * interrupt mid-copy just abandons the target without marking it down.
 	 */
-	if (!g_quiet && inv->ncopy > 0)
+	if (!g_quiet && inv->ncopy > 0 && !m->is_device)
 	{
 		char	cerr[256];
 		int	ci;
@@ -888,6 +897,8 @@ execute_command(const struct invocation *inv, int quiet, int timeout,
 	g_timeout = timeout;
 	g_argc = argc;
 	g_argv = argv;
+	g_dev_argc = inv->device_remote_argc;	/* device reach template (T16) */
+	g_dev_argv = inv->device_remote_argv;
 	g_rc = 0;
 	g_cur = collective_get_next((struct member *)NULL);
 	/* -i timeout prompting applies to the real command only (not the quiet

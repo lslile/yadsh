@@ -340,6 +340,38 @@ AS_IF([test "x$with_nodegroup_path" = x \
    NODEGROUP_PATH_DEFAULT="$with_nodegroup_path"])
 AC_SUBST([NODEGROUP_PATH_DEFAULT])
 
+dnl --with-devicegroup-path (T16)
+dnl ******************************
+dnl Compiled-in default search path for the built-in DSH context's DEVICE-group
+dnl files, used when DSH_DEVICEGROUP_PATH is unset (after the user's XDG config
+dnl dir).  Defaults to $(sysconfdir)/yadsh/devices.  A yadsh extension (IBM's DSH
+dnl context has no device groups).  Injected via AM_CPPFLAGS at make time, not
+dnl AC_DEFINE, and rejected for the same make/compiler-special characters, for
+dnl the same layered reasons as --with-nodegroup-path above.
+AC_ARG_WITH([devicegroup-path],
+  [AS_HELP_STRING([--with-devicegroup-path=PATH],
+    [compiled-in default DSH device-group search path @<:@SYSCONFDIR/yadsh/devices@:>@])],
+  [], [with_devicegroup_path=''])
+AS_IF([test "x$with_devicegroup_path" = x \
+       || test "x$with_devicegroup_path" = xyes \
+       || test "x$with_devicegroup_path" = xno],
+  [DEVICEGROUP_PATH_DEFAULT='$(sysconfdir)/yadsh/devices'],
+  [AS_CASE([$with_devicegroup_path],
+     [*\'* | *\"* | *\\* | *\$* | *\`*],
+       [AC_MSG_ERROR([--with-devicegroup-path must not contain quotes, a backslash, a dollar sign, or a backtick])])
+   AS_CASE([$with_devicegroup_path],
+     [*"$as_nl"*],
+       [AC_MSG_ERROR([--with-devicegroup-path must not contain a newline])])
+   AS_IF([test "x$with_devicegroup_path" != "x${with_devicegroup_path%%[#]*}"],
+     [AC_MSG_ERROR([--with-devicegroup-path must not contain a hash])])
+   dsh_sp=' '
+   dsh_tab=`printf '\t'`
+   AS_CASE([$with_devicegroup_path],
+     ["$dsh_sp"* | "$dsh_tab"* | *"$dsh_sp" | *"$dsh_tab"],
+       [AC_MSG_ERROR([--with-devicegroup-path must not have leading or trailing whitespace])])
+   DEVICEGROUP_PATH_DEFAULT="$with_devicegroup_path"])
+AC_SUBST([DEVICEGROUP_PATH_DEFAULT])
+
 dnl --with-context-path (T15)
 dnl ******************************
 dnl Compiled-in directory that loadable context helper programs are executed

@@ -128,6 +128,20 @@ streq_null(const char *a, const char *b)
 	return strcmp(a, b) == 0;
 }
 
+/*
+ * T16: the class of the members being added now (0 = node, 1 = device).  The
+ * collective is built single-threaded in one pass per class, so the parser
+ * driver sets this around a device parse rather than thread it through every
+ * collective_parse/add_member/netgroup call.  Defaults to node.
+ */
+static int	g_adding_device;
+
+void
+collective_set_class(int is_device)
+{
+	g_adding_device = is_device ? 1 : 0;
+}
+
 int
 collective_add_member(const struct invocation *inv, char *name)
 {
@@ -219,8 +233,15 @@ collective_add_member(const struct invocation *inv, char *name)
 				 * hard configuration error: fail loud and abort,
 				 * never skip quietly (an all-skipped collective
 				 * would otherwise exit 0) or use the default port.
-				 * Always printed, regardless of -q. */
-				if (inv->rsh_port_opt == (char *)NULL)
+				 * Always printed, regardless of -q.  A device uses
+				 * the device remote shell's port flag; -e/-E file
+				 * distribution never applies to a device, so the
+				 * copy-program check is node-only. */
+				const char	*po = g_adding_device
+						    ? inv->device_rsh_port_opt
+						    : inv->rsh_port_opt;
+
+				if (po == (char *)NULL)
 				{
 					print_error("%s: a port was given but "
 					    "the remote shell has no port "
@@ -228,7 +249,7 @@ collective_add_member(const struct invocation *inv, char *name)
 					free(work);
 					exit(1);
 				}
-				if (inv->ncopy > 0
+				if (!g_adding_device && inv->ncopy > 0
 				    && inv->copy_port_opt == (char *)NULL)
 				{
 					print_error("%s: a port was given but "
@@ -285,6 +306,7 @@ collective_add_member(const struct invocation *inv, char *name)
 				exit(1);
 			}
 			member->responding = 1;
+			member->is_device = g_adding_device;	/* T16 class tag */
 		} else {
 			if (!inv->quiet)
 				print_host_error(host, "unknown host\n");

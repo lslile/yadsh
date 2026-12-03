@@ -80,8 +80,9 @@
 #define MAX_FANOUT(x)	((x - 3) / 3)
 #define DSM_TIMEOUT	0		/* DSM default: wait indefinitely */
 
-/* getopt_long val for --log, which has no short form (> any char value). */
+/* getopt_long vals for long-only options (> any char value). */
 #define OPT_LOG		256
+#define OPT_DEVICE_RSH	257		/* --device-rsh, no short form (T16) */
 #define NODERANGE_CAP	100000		/* guard against runaway [1-N] blowups */
 
 /*
@@ -508,6 +509,8 @@ static void resolve_group(struct strbuf *, const char *, const char *);
 #define TOK_PLAIN	0
 #define TOK_NODES	1
 #define TOK_GROUPS	2
+#define TOK_DEVICES	3	/* -d: literal device targets (T16) */
+#define TOK_DEVICEGROUPS 4	/* -D: device group files (T16) */
 
 /*
  * Split a target token on dsh's one owned separator, the first colon, into a
@@ -655,12 +658,27 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment, int mode)
 			const char	*name, *sel;
 			size_t		 nlen;
 
+			int	is_dev = (mode == TOK_DEVICES
+					  || mode == TOK_DEVICEGROUPS);
+
 			sel = split_context(tok, &name, &nlen);
 			if (nlen != 0)			/* a helper context */
 			{
 				const char	*verb, *cluster;
 				size_t		 clen;
 
+				/* v1: devices resolve only through the built-in
+				 * DSH context; a loadable device-context helper
+				 * is not yet supported, so fail loud rather than
+				 * silently treat it as a node context. */
+				if (is_dev)
+				{
+					print_error("%.*s: loadable device "
+					    "contexts are not supported yet; use "
+					    "the built-in DSH context for -d/-D\n",
+					    (int)nlen, name);
+					exit(1);
+				}
 				if (introspect_split(sel, &verb, &cluster,
 				    &clen))
 					context_add_introspect(name, nlen,
@@ -671,9 +689,10 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment, int mode)
 					    ? CONTEXT_OP_GROUPS
 					    : CONTEXT_OP_NODES, sel);
 			}
-			else if (mode == TOK_GROUPS)	/* built-in DSH group */
+			else if (mode == TOK_GROUPS
+			    || mode == TOK_DEVICEGROUPS)	/* built-in group file */
 				resolve_group(sb, g_ngpath, sel);
-			else				/* built-in DSH host (-n) */
+			else				/* built-in literal host/device */
 				expand_token(sb, sel);
 		}
 	}
@@ -807,6 +826,63 @@ default_nodegroup_path(void)
 		exit(1);
 	}
 	snprintf(path, n, "%s:%s", user, YADSH_NODEGROUP_PATH_DEFAULT);
+	free(user);
+	return path;
+}
+
+/*
+ * T16: the built-in DSH device-group search path when DSH_DEVICEGROUP_PATH is
+ * unset -- the user's XDG dir then the compile-time system default, exactly
+ * like default_nodegroup_path() but for devices (a yadsh extension; IBM's DSH
+ * context has no device groups).  Returns a malloc'd string the caller frees.
+ */
+static char *
+default_devicegroup_path(void)
+{
+	const char	*xdg = getenv("XDG_CONFIG_HOME");
+	const char	*home = getenv("HOME");
+	char		*user = (char *)NULL;
+	char		*path;
+	size_t		 n;
+
+	if (xdg != (const char *)NULL && xdg[0] == '/')
+	{
+		n = strlen(xdg) + sizeof("/yadsh/devices");
+		if ((user = (char *)malloc(n)) == (char *)NULL)
+		{
+			perror("malloc");
+			exit(1);
+		}
+		snprintf(user, n, "%s/yadsh/devices", xdg);
+	}
+	else if (home != (const char *)NULL && home[0] == '/')
+	{
+		n = strlen(home) + sizeof("/.config/yadsh/devices");
+		if ((user = (char *)malloc(n)) == (char *)NULL)
+		{
+			perror("malloc");
+			exit(1);
+		}
+		snprintf(user, n, "%s/.config/yadsh/devices", home);
+	}
+
+	if (user == (char *)NULL)
+	{
+		if ((path = strdup(YADSH_DEVICEGROUP_PATH_DEFAULT)) == (char *)NULL)
+		{
+			perror("strdup");
+			exit(1);
+		}
+		return path;
+	}
+
+	n = strlen(user) + 1 + sizeof(YADSH_DEVICEGROUP_PATH_DEFAULT);
+	if ((path = (char *)malloc(n)) == (char *)NULL)
+	{
+		perror("malloc");
+		exit(1);
+	}
+	snprintf(path, n, "%s:%s", user, YADSH_DEVICEGROUP_PATH_DEFAULT);
 	free(user);
 	return path;
 }
@@ -966,7 +1042,9 @@ void
 parse_invocation(int argc, char **argv, struct invocation *inv)
 {
 	int		 ch, i, max_fanout = 0, explicit_sel = 0;
+	int		 explicit_dev = 0, want_dev = 0;	/* T16 */
 	struct strbuf	 targets = { NULL, 0, 0 };
+	struct strbuf	 dtargets = { NULL, 0, 0 };	/* device targets (T16) */
 
 	/* Flag presence / values (NULL or -1 => not given on the command line). */
 	char		*nflag = NULL;	/* accumulated -n values (comma list) */
@@ -987,11 +1065,20 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	int		 Lflag = 0;	/* -L: do not export locale */
 	int		 eflag = 0;	/* -e: command_list is a local script (T5) */
 	char		*Eflag = NULL;	/* -E: local environment file (T5) */
+	char		*dflag = NULL;	/* -d accumulated device list (T16) */
+	char		*Dflag = NULL;	/* -D accumulated device groups (T16) */
+	int		 Aflag = 0;	/* -A all device groups (T16) */
+	char		*Oflag = NULL;	/* -O device options (T16) */
+	char		*drflag = NULL;	/* --device-rsh device remote shell (T16) */
 
 	/* Resolved settings (env defaults, then flag overrides). */
 	char		*rsh, *node_opts, *dsh_path, *syntax;
 	char		*ngpath, *ngpath_default = (char *)NULL;
 	char		*node_list_env, *envp;
+	/* T16 device transport + group path (resolved below only if -d/-D/-A). */
+	char		*device_rsh = (char *)NULL, *device_opts = (char *)NULL;
+	char		*dgpath = (char *)NULL, *dgpath_default = (char *)NULL;
+	char		*device_list_env = (char *)NULL;
 	int		 csh;		/* 1 => csh syntax, 0 => sh/ksh syntax */
 	char		*remote_script = NULL;	/* -e: random /tmp path (T5) */
 	char		*remote_env = NULL;	/* -E: random /tmp path (T5) */
@@ -1005,6 +1092,11 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	static const struct option longopts[] = {
 		{ "nodes",        required_argument, NULL, 'n' },
 		{ "nodegroups",   required_argument, NULL, 'N' },
+		{ "devices",      required_argument, NULL, 'd' },
+		{ "devicegroups", required_argument, NULL, 'D' },
+		{ "all-devices",  no_argument,       NULL, 'A' },
+		{ "device-options", required_argument, NULL, 'O' },
+		{ "device-rsh",   required_argument, NULL, OPT_DEVICE_RSH },
 		{ "fanout",       required_argument, NULL, 'f' },
 		{ "timeout",      required_argument, NULL, 't' },
 		{ "syntax",       required_argument, NULL, 'S' },
@@ -1032,7 +1124,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 #endif
 	/* Leading '+': stop at the first non-option so the remote command's own
 	 * flags (e.g. `dsh.dsm -n h1 ls -l') are not parsed as dsh options. */
-	static const char optstring[] = "+acC:E:eF:f:hil:mn:N:o:qr:sS:t:TvVzLQX::";
+	static const char optstring[] =
+	    "+aAcC:d:D:E:eF:f:hil:mn:N:o:O:qr:sS:t:TvVzLQX::";
 
 	while ((ch =
 #if defined(HAVE_GETOPT_LONG)
@@ -1055,6 +1148,42 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				break;
 			case 'a':
 				aflag = 1;
+				break;
+			case 'd':
+				/* -d device list; multiple -d union together. */
+				dflag = dflag ? join_comma(dflag, optarg)
+				    : strdup(optarg);
+				break;
+			case 'D':
+				Dflag = Dflag ? join_comma(Dflag, optarg)
+				    : strdup(optarg);
+				break;
+			case 'A':
+				Aflag = 1;
+				break;
+			case 'O':
+				/* Accumulate repeated -O, like -o. */
+				if (Oflag == NULL)
+					Oflag = strdup(optarg);
+				else
+				{
+					size_t	n = strlen(Oflag) + 1 +
+					    strlen(optarg) + 1;
+					char	*j = (char *)malloc(n);
+
+					if (j == NULL)
+					{
+						perror("malloc");
+						exit(1);
+					}
+					snprintf(j, n, "%s %s", Oflag, optarg);
+					free(Oflag);
+					Oflag = j;
+				}
+				break;
+			case OPT_DEVICE_RSH:
+				free(drflag);
+				drflag = strdup(optarg);
 				break;
 			case 'c':
 				/* -c/--continue: in interactive mode, keep sending
@@ -1337,6 +1466,35 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		ngpath = ngpath_default = default_nodegroup_path();
 	node_list_env = env_get("DSH_NODE_LIST");
 
+	/*
+	 * T16 device transport.  Resolved only when a device target is wanted:
+	 * an explicit -d/-D/-A, or DSH_DEVICE_LIST set (the device analog of the
+	 * DSH_NODE_LIST fallback).  A device is reached by --device-rsh /
+	 * DSH_DEVICE_RSH (default the same remote shell as nodes), with -O /
+	 * DSH_DEVICE_OPTS options; a :port needs an ssh-style port flag as for
+	 * nodes.  Device groups come from DSH_DEVICEGROUP_PATH (a yadsh
+	 * extension) else the built-in device default.
+	 */
+	explicit_dev = (dflag != NULL || Dflag != NULL || Aflag);
+	device_list_env = env_get("DSH_DEVICE_LIST");
+	want_dev = explicit_dev || (device_list_env != (char *)NULL);
+	if (want_dev)
+	{
+		/* Default the device remote shell to the already-resolved node
+		 * shell (-r / DSH_NODE_RSH, else the compiled default), so -r
+		 * carries to devices unless --device-rsh / DSH_DEVICE_RSH overrides
+		 * it; the port-option choice follows the shell actually used. */
+		device_rsh = drflag ? drflag
+		    : ((envp = env_get("DSH_DEVICE_RSH")) ? envp : rsh);
+		inv->device_rsh_port_opt = (strstr(device_rsh, "ssh") != (char *)NULL)
+		    ? (char *)"-p" : (char *)NULL;
+		device_opts = Oflag ? Oflag
+		    : ((envp = env_get("DSH_DEVICE_OPTS")) ? envp : (char *)NULL);
+		dgpath = env_get("DSH_DEVICEGROUP_PATH");
+		if (dgpath == (char *)NULL)
+			dgpath = dgpath_default = default_devicegroup_path();
+	}
+
 	/* -s streaming disables per-target buffering; DSM buffers by default. */
 	inv->collate = sflag ? 0 : 1;
 	inv->hn_method = "initial_hostname";	/* resolver default; see resolv.c */
@@ -1375,6 +1533,22 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	if (!explicit_sel && node_list_env != NULL)
 		read_node_list_file(&targets, node_list_env);
 
+	/* T16: assemble device targets into their own set (-d list, -D groups,
+	 * -A all; DSH_DEVICE_LIST the fallback).  Resolved against the device
+	 * group path; tagged as the device class when loaded into the collective. */
+	if (want_dev)
+	{
+		g_ngpath = dgpath;	/* TOK_DEVICEGROUPS resolves against it */
+		if (dflag != NULL)
+			add_tokens(&dtargets, dflag, 0, TOK_DEVICES);
+		if (Dflag != NULL)
+			add_tokens(&dtargets, Dflag, 0, TOK_DEVICEGROUPS);
+		if (Aflag)
+			resolve_all_groups(&dtargets, dgpath);
+		if (!explicit_dev && device_list_env != NULL)
+			read_node_list_file(&dtargets, device_list_env);
+	}
+
 	/* An introspection target (CONTEXT:help / :version / :capabilities) is
 	 * terminal: run that op on the helper and exit, before resolving any
 	 * other targets or requiring a command. */
@@ -1388,14 +1562,31 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	if (context_pending())
 		context_resolve(inv, emit_target, &targets);
 
-	if (targets.len == 0)
+	if (targets.len == 0 && dtargets.len == 0)
 	{
 		print_error("no targets specified "
-		    "(use -n, -N, -a, or set DSH_NODE_LIST)\n");
+		    "(use -n, -N, -a, -d, -D, -A, or set "
+		    "DSH_NODE_LIST/DSH_DEVICE_LIST)\n");
 		exit(1);
 	}
 
-	/* Build the remote command vector: <rsh> [opts] [-l user] HOST [path] cmd */
+	/* -e ships and execs a local script, which is meaningless for a device
+	 * (the "command" is a vendor CLI line, not a shell); reject the mix. */
+	if (eflag && dtargets.len > 0)
+	{
+		print_error("-e (local script) does not apply to device targets "
+		    "(-d/-D/-A)\n");
+		exit(1);
+	}
+
+	/*
+	 * The node reach template is built even for a devices-only run: with no
+	 * node members in the collective the engine never dispatches it, so it is
+	 * simply unused (remote_argv is not reused for device members, which have
+	 * their own template below).
+	 *
+	 * Build the remote command vector: <rsh> [opts] [-l user] HOST [path] cmd
+	 */
 	push_remote_argv(inv, rsh);
 	if (node_opts != NULL && *node_opts != '\0')
 	{
@@ -1534,7 +1725,11 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	else if ((envp = env_get("DSH_ENVIRONMENT")) != NULL && *envp != '\0')
 		env_file = envp;
 
-	if (eflag || env_file != NULL)
+	/* File distribution is node-only: resolve the copy program and validate
+	 * the environment file only when there are node targets.  A devices-only
+	 * run must not fail here on a missing env file or absent copy program
+	 * (devices never ship files), and -e with devices was already rejected. */
+	if ((eflag || env_file != NULL) && targets.len > 0)
 	{
 		char	*rcp_env = env_get("DSH_NODE_RCP");
 		char	*copy_prog;
@@ -1681,7 +1876,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * definitions override the locale and PATH words above (and, per IBM, the
 	 * DSH_ENVIRONMENT file).  csh/tcsh use `source', the Bourne family `.'.
 	 */
-	if (env_file != NULL)
+	if (env_file != NULL && targets.len > 0)
 	{
 		const char	*dot = csh ? "source " : ". ";
 		char		*q = shell_squote(remote_env);
@@ -1734,17 +1929,61 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		inv->cmd_argc = inv->remote_argc - cmd_start;
 	}
 
+	/*
+	 * T16 device reach template: <device_rsh> [device_opts] HOST <command>.
+	 * No shell setup -- no locale/PATH export, no -e/-E -- a device runs the
+	 * command as a raw CLI line.  The engine fills the host slot with the
+	 * effective [-l user] [port] host (build_argv), as for the node template.
+	 * Built only when there are device targets; interactive mode (no command)
+	 * is node-only in v1, so a devices-with-no-command run fails loud.
+	 */
+	if (dtargets.len > 0)
+	{
+		if (argc == 0)
+		{
+			print_error("device targets (-d/-D/-A) require a command; "
+			    "interactive mode is node-only\n");
+			exit(1);
+		}
+		push_device_argv(inv, device_rsh);
+		if (device_opts != NULL && *device_opts != '\0')
+		{
+			char	*copy, *t, *save;
+
+			if ((copy = strdup(device_opts)) == (char *)NULL)
+			{
+				perror("strdup");
+				exit(1);
+			}
+			for (t = strtok_r(copy, " \t", &save); t != NULL;
+			     t = strtok_r(NULL, " \t", &save))
+				push_device_argv(inv, t);
+			free(copy);
+		}
+		push_device_argv(inv, NULL);		/* host slot: engine fills it */
+		for (i = 0; i < argc; i++)
+			push_device_argv(inv, argv[i]);
+	}
+
 	debug_msg("remote_argv = ");
 	for (i = 0; i < inv->remote_argc; i++)
 		debug_msg("%s ",
 		    (inv->remote_argv[i] ? inv->remote_argv[i] : "(NULL)"));
 	debug_msg("\nremote_argc = %d\n", inv->remote_argc);
 
-	/* Hand the assembled target list to the engine's collective loader. */
+	/* Hand the assembled target lists to the engine's collective loader:
+	 * node targets as collective_arg, device targets as device_collective_arg
+	 * (loaded with the device class).  Either may be NULL (empty). */
 	inv->collective_arg = targets.buf;
+	inv->device_collective_arg = dtargets.buf;
 
 	free(nflag);
 	free(Nflag);
+	free(dflag);
+	free(Dflag);
+	free(Oflag);
+	free(drflag);
+	free(dgpath_default);	/* NULL unless the device default path was built */
 	free(ngpath_default);	/* NULL unless the default path was built */
 	free(lflag);
 	free(oflag);
