@@ -6,7 +6,8 @@ if DIALECT_DSM
 SUBDIRS += context
 endif
 
-EXTRA_DIST = autogen.sh dsh.spec git-version-gen
+EXTRA_DIST = autogen.sh dsh.spec git-version-gen \
+	README.md NEWS.md INSTALL.md AUTHORS.md CHANGELOG.md LICENSE
 
 DISTCHECK_CONFIGURE_FLAGS = \
 	CFLAGS="-Wall -pedantic -Wshadow -Wpointer-arith -Wcast-align -Wmissing-prototypes -Wmissing-declarations -Wnested-externs -Winline -W -Werror"
