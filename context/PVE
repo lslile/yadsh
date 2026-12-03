@@ -240,7 +240,10 @@ def parse_selector(sel):
 
 
 def guest_tags(res):
-    return [t for t in (res.get("tags") or "").replace(",", " ").split() if t]
+    # Proxmox separates tags with ';' (datacenter tag-style separator, default
+    # ';'); older/GUI-configured setups may use ',' or whitespace.  Accept all.
+    raw = (res.get("tags") or "").replace(";", " ").replace(",", " ")
+    return [t for t in raw.split() if t]
 
 
 def matches(res, filt, is_node):
