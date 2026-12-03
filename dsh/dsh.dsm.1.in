@@ -136,18 +136,22 @@ Add every node in every group found on
 A group name present in more than one directory is taken from the first, as with
 .Fl N .
 .It Fl C Ar context
-Select the context used to resolve target names.  A context names a resolution
-scheme; the only one built in is the
+Select the default context used to resolve target names.  A context names a
+resolution scheme: the built-in
 .Ar DSH
-context, which reads flat node-group files from
-.Ev DSH_NODEGROUP_PATH
-(see
+context reads flat node-group files from
+.Ev DSH_NODEGROUP_PATH ,
+and any other name selects a loadable helper context, a program run from the
+compiled-in context directory that resolves its own selectors (see
 .Sx CONTEXTS ) .
 .Ar DSH
-is also the default, so
+is the default, so
 .Fl C
-is rarely needed; any other value is rejected, as helper contexts are not yet
-available.
+is needed only to make a helper context the default for unprefixed targets;
+.Ev DSH_CONTEXT
+sets the same default.  A per-target
+.Ar context : Ns Ar selector
+prefix overrides it for that target.
 .It Fl f Ar fanout
 Maximum number of remote shell processes to run concurrently.  A value of 1
 runs serially.  The default is 64, capped to what the open-file limit allows.
@@ -302,6 +306,20 @@ whose command is the script name.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width Ds
+.It Ev DSH_CONTEXT
+The default context for unprefixed targets, when
+.Fl C
+is not given
+.Pq see Sx CONTEXTS .
+Defaults to
+.Ar DSH .
+.It Ev DSH_CONTEXT_TIMEOUT
+Seconds a loadable helper context is allowed for resolution before it is killed,
+fail-loud
+.Pq default 60 .
+This bounds a wedged helper and is independent of
+.Fl t ,
+which bounds the remote command.
 .It Ev DSH_NODE_LIST
 A file of node targets, one per line, used when no targets are named on the
 command line.  This replaced PSSP's
@@ -439,14 +457,12 @@ $ DSH_NODE_RCP=rsync dsh.dsm -a -E ./build.env make -C /src
 .Sh CONTEXTS
 A
 .Em context
-is the scheme by which a target name is resolved into hosts.  The only context
-built in to
-.Nm
-is the
+is the scheme by which a target name is resolved into hosts.  The built-in
 .Ar DSH
-context, selected by
-.Fl C Ar DSH
-or used by default.
+context (selected by
+.Fl C Ar DSH ,
+or used by default) resolves against flat node-group files; any other context is
+a loadable helper that resolves against an external inventory.
 .Pp
 The
 .Ar DSH
@@ -484,15 +500,60 @@ or
 .Ar DSH : Ns Ar host
 for
 .Fl n .
-Only
+A prefix other than
 .Ar DSH
-is accepted; any other context name is rejected, as helper contexts (which
-resolve targets from an external inventory such as a hypervisor or
-orchestrator) are planned but not yet available.
+selects a loadable helper context and overrides the default for that target.
 .Pp
-Because the first colon in a target is the context separator, a target name may
-not itself contain a colon; IPv6 address literals are therefore not supported as
-targets (use a hostname).
+Each target a context resolves to is an endpoint of the form
+.Ar [user@]host[:port] :
+a leading
+.Ar user
+selects the remote-shell login for that target (overriding
+.Fl l ) ,
+and a trailing
+.Ar : Ns Ar port
+selects its port (requiring an
+.Xr ssh 1 Ns -style
+remote shell, which spells the port
+.Fl p ;
+a remote shell with no port option rejects a port, fail-loud).  For the
+.Ar DSH
+context this is the node-group file line format; a helper context emits the same
+form.  The user and port are read only from a resolved endpoint, never from a
+bare target typed on the command line, because the first colon of a command-line
+token is the context separator (so a command-line target may not contain a
+colon, and IPv6 address literals are not supported as targets \(em use a
+hostname or a node group).
+.Pp
+A loadable helper context
+.Ar NAME
+is a program
+.Pa NAME
+in the compiled-in context directory
+.Pq Pa LIBEXECDIR/yadsh/context , Ar set by Fl Fl with-context-path .
+.Nm
+runs it as
+.Ar NAME Cm nodes
+(for
+.Fl n )
+or
+.Ar NAME Cm groups
+(for
+.Fl N ) ,
+passing the selectors on standard input and reading the resolved
+.Ar [user@]host[:port]
+endpoints from its standard output.  The helper owns its selector grammar and
+its own configuration and credentials;
+.Nm
+only executes it and reads its output.  For safety the helper and its directory
+must be owned by root or by you and not group- or world-writable, or the run
+fails loud; a
+.Nm
+running as root uses only the compiled-in directory.  Any helper error \(em an
+unknown context, an untrusted helper, a protocol-version mismatch, a non-zero
+exit, or a timeout \(em aborts the run rather than resolving to an empty or
+partial target set.  See the per-helper manual pages, e.g.
+.Xr dsh.context.pve 1 .
 .Sh COMPATIBILITY
 .Nm
 follows the node-side grammar of the IBM AIX DSM
@@ -503,14 +564,14 @@ and the IBM DSM/CSM/NIM reporting and monitoring infrastructure are not
 implemented; they have no backend on a generic host, and are rejected as
 unknown options rather than silently accepted.
 .Pp
-The context selector
-.Fl C
-currently offers only the built-in
+The context mechanism
+.Pq Fl C , Ar per-target No prefix, Sx CONTEXTS
+is a yadsh extension: the built-in
 .Ar DSH
-context
-.Pq see Sx CONTEXTS ;
-any other context name is rejected, as pluggable helper contexts are planned
-but not yet available.
+context and the loadable helper contexts have no IBM DSM counterpart.  Device
+contexts
+.Pq Fl D No and a device path
+remain unimplemented, consistent with the device-target omission above.
 .Pp
 Local-script execution
 .Pq Fl e
@@ -536,6 +597,7 @@ PURPOSE.
 .Sh SEE ALSO
 .Xr dsh 1 ,
 .Xr dsh.pssp 1 ,
+.Xr dsh.context.pve 1 ,
 .Xr dshbak 1 ,
 .Xr rsh 1 ,
 .Xr ssh 1

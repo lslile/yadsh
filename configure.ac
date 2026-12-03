@@ -340,6 +340,40 @@ AS_IF([test "x$with_nodegroup_path" = x \
    NODEGROUP_PATH_DEFAULT="$with_nodegroup_path"])
 AC_SUBST([NODEGROUP_PATH_DEFAULT])
 
+dnl --with-context-path (T15)
+dnl ******************************
+dnl Compiled-in directory that loadable context helper programs are executed
+dnl from (the only trusted location; dsh refuses a helper that is not a
+dnl root-owned, non-writable regular file there).  Defaults to
+dnl $(libexecdir)/yadsh/context.  Injected via AM_CPPFLAGS at make time (not
+dnl AC_DEFINE) for the same reason as the node-group path: so $(libexecdir)
+dnl expands under --prefix/--libexecdir rather than freezing here.  The value is
+dnl rejected for the same make/compiler-special characters, for the same layered
+dnl reasons documented above.
+AC_ARG_WITH([context-path],
+  [AS_HELP_STRING([--with-context-path=PATH],
+    [compiled-in directory for loadable context helpers @<:@LIBEXECDIR/yadsh/context@:>@])],
+  [], [with_context_path=''])
+AS_IF([test "x$with_context_path" = x \
+       || test "x$with_context_path" = xyes \
+       || test "x$with_context_path" = xno],
+  [CONTEXT_PATH_DEFAULT='$(libexecdir)/yadsh/context'],
+  [AS_CASE([$with_context_path],
+     [*\'* | *\"* | *\\* | *\$* | *\`*],
+       [AC_MSG_ERROR([--with-context-path must not contain quotes, a backslash, a dollar sign, or a backtick])])
+   AS_CASE([$with_context_path],
+     [*"$as_nl"*],
+       [AC_MSG_ERROR([--with-context-path must not contain a newline])])
+   AS_IF([test "x$with_context_path" != "x${with_context_path%%[#]*}"],
+     [AC_MSG_ERROR([--with-context-path must not contain a hash])])
+   dsh_sp=' '
+   dsh_tab=`printf '\t'`
+   AS_CASE([$with_context_path],
+     ["$dsh_sp"* | "$dsh_tab"* | *"$dsh_sp" | *"$dsh_tab"],
+       [AC_MSG_ERROR([--with-context-path must not have leading or trailing whitespace])])
+   CONTEXT_PATH_DEFAULT="$with_context_path"])
+AC_SUBST([CONTEXT_PATH_DEFAULT])
+
 dnl Checks for header files.
 AC_HEADER_STDC
 AC_HEADER_SYS_WAIT

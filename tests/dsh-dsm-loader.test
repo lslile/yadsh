@@ -1,0 +1,145 @@
+#!/bin/sh
+# dsh.dsm (DSM dialect) T15: the loadable-context helper loader.  A non-DSH
+# context NAME is resolved by executing a helper $(contextpath)/NAME <op> with
+# the selectors on stdin and reading [user@]host[:port] back on stdout, after an
+# api-version negotiation.  The helper directory and file must be owned by root
+# or the invoking user and not group/world-writable, or the run fails loud.
+#
+# These cases run as an unprivileged user, so the fixture helper dir is owned by
+# that user (geteuid() != 0, so YADSH_CONTEXT_PATH is honored and "owned by root
+# or you" is satisfied); a root dsh would instead be confined to the compiled
+# path and root-owned helpers.  The remote shell is a fake that prints its argv
+# (named with "ssh" so the port flag is offered), so we can confirm the resolved
+# user/port reached exec.
+set -e
+
+DSH=${DSH:-../dsh/dsh.dsm}
+
+export DSH_PATH=''
+unset LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY \
+      LC_NUMERIC LC_TIME LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE \
+      LC_MEASUREMENT LC_IDENTIFICATION 2>/dev/null || true
+unset DSH_NODEGROUP_PATH DSH_NODE_RSH DSH_NODE_OPTS DSH_CONTEXT
+
+# Running as root would confine dsh to the compiled helper path and reject these
+# user-owned fixtures; skip rather than report a spurious failure.
+if [ "$(id -u)" = 0 ]; then
+	echo "dsh-dsm-loader: SKIP (cannot use a user-owned helper dir as root)"
+	exit 77
+fi
+
+WORK=$(mktemp -d)			# mktemp -d is 0700, owned by us: trusted
+trap 'rm -rf "$WORK"' EXIT
+
+CTX="$WORK/ctx"; mkdir -p "$CTX"
+export YADSH_CONTEXT_PATH="$CTX"
+
+# argv-dumping fake remote shell (its name contains "ssh" so -p is offered).
+SSH="$WORK/fake-ssh"
+cat > "$SSH" <<'EOF'
+#!/bin/sh
+printf 'ARGV:'
+for a in "$@"; do printf '%s|' "$a"; done
+printf '\n'
+EOF
+chmod +x "$SSH"
+
+# Reference helper: api 1, maps selectors to distinct resolvable endpoints, and
+# proves the environment was sanitized (a stray LEAKVAR must not reach it) and
+# YADSH_CONTEXT_API was set.
+cat > "$CTX/TESTCTX" <<'EOF'
+#!/bin/sh
+case "$1" in
+capabilities) printf 'name=TESTCTX\napi=1\nops=nodes,groups\n' ;;
+nodes|groups)
+	[ "$YADSH_CONTEXT_API" = 1 ] || { echo 'api env missing' >&2; exit 4; }
+	while IFS= read -r sel; do
+		case "$sel" in
+		web)   echo 'root@127.0.0.1' ;;
+		db)    echo '127.0.0.2' ;;
+		port)  echo '127.0.0.3:2222' ;;
+		env)   [ -z "$LEAKVAR" ] && echo '127.0.0.4' || echo 'leaked@0' ;;
+		boom)  echo 'helper refused the selector' >&2; exit 3 ;;
+		*)     echo '127.0.0.9' ;;
+		esac
+	done ;;
+*) echo "bad op $1" >&2; exit 2 ;;
+esac
+EOF
+chmod +x "$CTX/TESTCTX"
+
+# api=2 helper, to prove version negotiation fails loud on a mismatch.
+cat > "$CTX/BADAPI" <<'EOF'
+#!/bin/sh
+case "$1" in
+capabilities) printf 'name=BADAPI\napi=2\nops=nodes\n' ;;
+*) echo 127.0.0.1 ;;
+esac
+EOF
+chmod +x "$CTX/BADAPI"
+
+# slow helper, to prove the resolution timeout fires.
+cat > "$CTX/SLOW" <<'EOF'
+#!/bin/sh
+case "$1" in
+capabilities) printf 'api=1\n' ;;
+*) sleep 30 ;;
+esac
+EOF
+chmod +x "$CTX/SLOW"
+
+run() { "$DSH" -r "$SSH" "$@" 2>/dev/null | sed -n 's/.*ARGV://p'; }
+
+# -- -C selects a helper as the default context; -n selector resolves via it. --
+a=$(run -C TESTCTX -n web true)
+case "$a" in
+  -l\|root\|127.0.0.1\|true\|) : ;;
+  *) echo "default ctx nodes: expected root@127.0.0.1, got '$a'"; exit 1;; esac
+
+# -- a per-target NAME: prefix resolves via that helper, port flows through. ---
+a=$(run -n TESTCTX:port true)
+case "$a" in
+  -p\|2222\|127.0.0.3\|true\|) : ;;
+  *) echo "prefix nodes port: expected -p 2222 127.0.0.3, got '$a'"; exit 1;; esac
+
+# -- batched selectors resolve in one helper run (distinct hosts both appear). -
+out=$("$DSH" -r "$SSH" -n TESTCTX:web,TESTCTX:db true 2>/dev/null)
+printf '%s\n' "$out" | grep -q '127\.0\.0\.1' || { echo "batch: .1 missing"; exit 1; }
+printf '%s\n' "$out" | grep -q '127\.0\.0\.2' || { echo "batch: .2 missing"; exit 1; }
+
+# -- the groups op is used for -N. ---------------------------------------------
+a=$(run -N TESTCTX:anygroup true)
+case "$a" in 127.0.0.9\|true\|) : ;;
+  *) echo "groups op: expected 127.0.0.9, got '$a'"; exit 1;; esac
+
+# -- the environment is sanitized: a stray variable does not reach the helper. -
+a=$(LEAKVAR=secret "$DSH" -r "$SSH" -n TESTCTX:env true 2>/dev/null | sed -n 's/.*ARGV://p')
+case "$a" in 127.0.0.4\|true\|) : ;;
+  *) echo "env sanitize: expected 127.0.0.4 (LEAKVAR unset in helper), got '$a'"; exit 1;; esac
+
+# -- an api-version mismatch fails loud. ---------------------------------------
+if err=$("$DSH" -r "$SSH" -n BADAPI:x true 2>&1 >/dev/null); then
+	echo "api mismatch: expected failure"; exit 1; fi
+printf '%s\n' "$err" | grep -qi 'api' || { echo "api mismatch: no api diagnostic: $err"; exit 1; }
+
+# -- a non-zero helper exit fails loud and surfaces its stderr. ----------------
+if err=$("$DSH" -r "$SSH" -n TESTCTX:boom true 2>&1 >/dev/null); then
+	echo "helper failure: expected failure"; exit 1; fi
+printf '%s\n' "$err" | grep -qi 'refused\|failed' || { echo "helper failure: no diagnostic: $err"; exit 1; }
+
+# -- an invalid context name (path escape) is rejected before any exec. --------
+if "$DSH" -r "$SSH" -n ../evil:x true >/dev/null 2>&1; then
+	echo "bad name: expected failure"; exit 1; fi
+
+# -- a group/world-writable helper is untrusted and fails loud. ----------------
+cp "$CTX/TESTCTX" "$CTX/LOOSE"; chmod 0777 "$CTX/LOOSE"
+if err=$("$DSH" -r "$SSH" -n LOOSE:web true 2>&1 >/dev/null); then
+	echo "untrusted: expected failure"; exit 1; fi
+printf '%s\n' "$err" | grep -qi 'writable\|owned' || { echo "untrusted: no trust diagnostic: $err"; exit 1; }
+
+# -- a wedged helper is killed at the resolution timeout. ----------------------
+if err=$(DSH_CONTEXT_TIMEOUT=1 "$DSH" -r "$SSH" -n SLOW:x true 2>&1 >/dev/null); then
+	echo "timeout: expected failure"; exit 1; fi
+printf '%s\n' "$err" | grep -qi 'timed out' || { echo "timeout: no timeout diagnostic: $err"; exit 1; }
+
+echo "dsh-dsm-loader: OK"

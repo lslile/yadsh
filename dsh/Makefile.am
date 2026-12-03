@@ -1,10 +1,12 @@
 
-# T15: inject the compiled-in default DSH node-group path here (not via
-# AC_DEFINE) so $(sysconfdir) expands at make time under --prefix/--sysconfdir
-# rather than freezing to ${prefix}/etc when configure ran.  Only parse_dsm.c
-# reads it; the pssp build ignores the macro.
+# T15: inject the compiled-in default DSH node-group path and the loadable
+# context helper directory here (not via AC_DEFINE) so $(sysconfdir) /
+# $(libexecdir) expand at make time under --prefix rather than freezing to
+# ${prefix}/... when configure ran.  Only the dsm sources read them; the pssp
+# build ignores the macros.
 AM_CPPFLAGS =	$(RL_CFLAGS) \
-		-DYADSH_NODEGROUP_PATH_DEFAULT='"$(NODEGROUP_PATH_DEFAULT)"'
+		-DYADSH_NODEGROUP_PATH_DEFAULT='"$(NODEGROUP_PATH_DEFAULT)"' \
+		-DYADSH_CONTEXT_PATH_DEFAULT='"$(CONTEXT_PATH_DEFAULT)"'
 
 AM_CFLAGS =	$(SANITIZE_FLAGS) $(PTHREAD_CFLAGS)
 AM_LDFLAGS =	$(SANITIZE_FLAGS) $(PTHREAD_CFLAGS)
@@ -27,7 +29,9 @@ COMMON_SOURCES = \
 
 if DIALECT_DSM
 bin_PROGRAMS =	dsh.dsm
-dsh_dsm_SOURCES = $(COMMON_SOURCES) parse_dsm.c usage_dsm.c
+# context.c (the loadable-context helper loader) is dsm-only; the pssp dialect
+# has no context grammar, so it is not in COMMON_SOURCES.
+dsh_dsm_SOURCES = $(COMMON_SOURCES) parse_dsm.c usage_dsm.c context.c
 dsh_dsm_LDADD = $(RL_LIBS)
 man_MANS = dsh.dsm.1
 CLEANFILES = dsh.dsm.1
@@ -41,6 +45,7 @@ endif
 
 noinst_HEADERS = \
 		collective.h \
+		context.h \
 		debug.h \
 		dsh.h \
 		includes.h\
@@ -59,7 +64,7 @@ EXTRA_DIST = dsh.pssp.1.in dsh.dsm.1.in
 if DIALECT_DSM
 EXTRA_DIST += parse_pssp.c usage_pssp.c
 else
-EXTRA_DIST += parse_dsm.c usage_dsm.c
+EXTRA_DIST += parse_dsm.c usage_dsm.c context.c
 endif
 
 edit = sed \

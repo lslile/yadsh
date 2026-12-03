@@ -50,6 +50,7 @@
 
 #include "includes.h"
 #include "parse.h"
+#include "context.h"
 
 #include <dirent.h>
 #if defined(HAVE_GETOPT_H)
@@ -489,30 +490,58 @@ expand_token(struct strbuf *sb, const char *token)
 }
 
 /*
- * Strip a leading "<context>:" prefix from a command-line target token and
- * validate the context against those dsh knows.  Only the built-in DSH context
- * exists today: an explicit "DSH:" prefix is accepted (and stripped), a token
- * with no prefix uses the default context (also DSH, enforced at -C), and any
- * other "<name>:" prefix is a hard error rather than a silently mis-parsed host
- * -- helper contexts arrive later.  dsh owns only this first-colon split; the
- * remainder (the selector) is the context's to interpret (for DSH: a group
- * name via -N, or a literal host via -n).  Returns a pointer into `token` at
- * the selector; exits on an unknown context.
+ * The default context for an unprefixed target: -C, else $DSH_CONTEXT, else the
+ * built-in "DSH".  Set once in parse_invocation before any target is routed.
+ * File-static so the token splitter and the -N loop can read it without
+ * threading it through add_tokens (the parser is single-threaded).
+ */
+static const char	*g_def_ctx = "DSH";
+static size_t		 g_def_ctxlen = 3;
+
+/*
+ * Split a target token on dsh's one owned separator, the first colon, into a
+ * context name and the selector the context will interpret.  An explicit
+ * "DSH:" (or an unprefixed token whose default context is DSH) is the built-in
+ * context: *ctxlen is set to 0 and the return is the local selector (a group
+ * name via -N, or a literal host via -n), which dsh resolves itself.  Any other
+ * "<name>:" prefix -- or an unprefixed token under a non-DSH default context --
+ * names a loadable helper context: ctxname and ctxlen point at the name and the
+ * return is the selector to hand the helper.  The selector is otherwise opaque
+ * to dsh (it may contain further colons, which belong to the context).
  */
 static const char *
-strip_context(const char *token)
+split_context(const char *token, const char **ctxname, size_t *ctxlen)
 {
 	const char	*colon = strchr(token, ':');
 	size_t		 clen;
 
+	*ctxname = (const char *)NULL;
+	*ctxlen = 0;
+
 	if (colon == (const char *)NULL)
-		return token;			/* no prefix: default (DSH) */
+	{
+		/* No prefix: resolve through the default context. */
+		if (g_def_ctxlen == 3 && strncmp(g_def_ctx, "DSH", 3) == 0)
+			return token;			/* built-in DSH */
+		*ctxname = g_def_ctx;
+		*ctxlen = g_def_ctxlen;
+		return token;
+	}
 	clen = (size_t)(colon - token);
 	if (clen == 3 && strncmp(token, "DSH", 3) == 0)
-		return colon + 1;		/* explicit DSH: context */
-	print_error("context '%.*s' is not available (only the built-in DSH "
-	    "context exists; helper contexts arrive later)\n", (int)clen, token);
-	exit(1);
+		return colon + 1;			/* explicit DSH: */
+	*ctxname = token;				/* helper context */
+	*ctxlen = clen;
+	return colon + 1;
+}
+
+/* Append one helper-resolved target line to the target buffer (context.c emit
+ * callback).  The line is a final [user@]host[:port], added verbatim; the
+ * member model parses the user/port downstream, as for a DSH group-file line. */
+static void
+emit_target(void *arg, const char *line)
+{
+	sb_add((struct strbuf *)arg, line);
 }
 
 /*
@@ -557,9 +586,24 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment,
 		tok[len] = '\0';
 		if (stop_at_comment && tok[0] == '#')
 			break;
-		if (len > 0)
-			expand_token(sb,
-			    parse_context ? strip_context(tok) : tok);
+		if (len == 0)
+			continue;
+		if (parse_context)
+		{
+			/* Command-line target (-n): split off the context.  A
+			 * built-in DSH selector is a literal host expanded here;
+			 * a helper context is recorded for context_resolve(). */
+			const char	*name, *sel;
+			size_t		 nlen;
+
+			sel = split_context(tok, &name, &nlen);
+			if (nlen == 0)
+				expand_token(sb, sel);
+			else
+				context_add(name, nlen, CONTEXT_OP_NODES, sel);
+		}
+		else
+			expand_token(sb, tok);	/* group-file line: literal */
 	}
 }
 
@@ -838,7 +882,11 @@ show_config(const char *rsh, int fanout, int timeout, const char *syntax,
 	    (ngpath && *ngpath) ? ngpath : "(unset)");
 	printf("  node list (DSH_NODE_LIST):        %s\n",
 	    (nodelist && *nodelist) ? nodelist : "(unset)");
-	printf("  context (-C):                     DSH (built-in)\n");
+	if (g_def_ctxlen == 3 && strncmp(g_def_ctx, "DSH", 3) == 0)
+		printf("  context (-C/DSH_CONTEXT):         DSH (built-in)\n");
+	else
+		printf("  context (-C/DSH_CONTEXT):         %.*s (helper)\n",
+		    (int)g_def_ctxlen, g_def_ctx);
 	return 0;
 }
 
@@ -1067,11 +1115,16 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		exit(1);
 	}
 
-	/* Context selection (-C / DSH_CONTEXT default).  Only the built-in DSH
-	 * context exists; -C may name it explicitly, but any other value is a
-	 * hard error until helper contexts land.  The default context (no -C) is
-	 * DSH, so an unprefixed target token resolves through the DSH context. */
-	if (Cflag != NULL && strcmp(Cflag, "DSH") != 0)
+	/*
+	 * Context selection: the default context for an unprefixed target is -C,
+	 * else $DSH_CONTEXT, else the built-in DSH.  -C names a context, not a
+	 * target, so a colon in it is the common -n/-N grammar mistake -- catch
+	 * that with a tailored hint.  A non-DSH name selects a loadable helper
+	 * context; whether that helper exists and is trustworthy is checked, fail
+	 * loud, when it is actually run (context_resolve).  A per-target "<ctx>:"
+	 * prefix still overrides this default per target.
+	 */
+	if (Cflag != NULL)
 	{
 		char	*colon = strchr(Cflag, ':');
 
@@ -1087,11 +1140,16 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 			    Cflag);
 			exit(1);
 		}
-		print_error("-C %s: context '%s' is not available (only the "
-		    "built-in DSH context exists; helper contexts arrive "
-		    "later)\n", Cflag, Cflag);
-		exit(1);
+		if (Cflag[0] == '\0')
+		{
+			print_error("-C: empty context name\n");
+			exit(1);
+		}
+		g_def_ctx = Cflag;
 	}
+	else if ((envp = env_get("DSH_CONTEXT")) != NULL && *envp != '\0')
+		g_def_ctx = envp;
+	g_def_ctxlen = strlen(g_def_ctx);
 
 	/* -i (DSM notify): prompt instead of dropping a node that fails -v
 	 * verification or killing one that exceeds the -t timeout.  It needs one
@@ -1247,13 +1305,29 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		}
 		for (g = strtok_r(copy, ", \t", &save); g != NULL;
 		     g = strtok_r(NULL, ", \t", &save))
-			resolve_group(&targets, ngpath, strip_context(g));
+		{
+			const char	*name, *sel;
+			size_t		 nlen;
+
+			sel = split_context(g, &name, &nlen);
+			if (nlen == 0)
+				resolve_group(&targets, ngpath, sel);
+			else
+				context_add(name, nlen, CONTEXT_OP_GROUPS, sel);
+		}
 		free(copy);
 	}
 	if (aflag)
 		resolve_all_groups(&targets, ngpath);
 	if (!explicit_sel && node_list_env != NULL)
 		read_node_list_file(&targets, node_list_env);
+
+	/* Resolve any loadable-context selectors (helper programs), appending
+	 * their [user@]host[:port] output to the target set, before the empty
+	 * check -- a run whose only targets come from a helper is not "no
+	 * targets".  context_resolve fails loud on any helper error. */
+	if (context_pending())
+		context_resolve(inv, emit_target, &targets);
 
 	if (targets.len == 0)
 	{
