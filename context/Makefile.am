@@ -5,8 +5,11 @@
 # dsh.context.<name>(1) man page built from a .in template so the installed
 # paths are substituted in.
 
+# The helper installs under the context name dsh.dsm looks up (PVE), so
+# "PVE:...", "-C PVE" and the documented examples find it on a case-sensitive
+# filesystem.  Its manual page keeps the conventional lowercase file name.
 contextexecdir = $(libexecdir)/yadsh/context
-dist_contextexec_SCRIPTS = pve
+dist_contextexec_SCRIPTS = PVE
 
 man_MANS = dsh.context.pve.1
 CLEANFILES = dsh.context.pve.1

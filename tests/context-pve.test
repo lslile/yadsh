@@ -6,7 +6,7 @@
 # here, since make check must stay hermetic.
 set -e
 
-PVE=${PVE:-../context/pve}
+PVE=${PVE:-../context/PVE}
 
 if ! command -v python3 >/dev/null 2>&1; then
 	echo "context-pve: SKIP (no python3)"; exit 77

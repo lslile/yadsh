@@ -498,6 +498,17 @@ expand_token(struct strbuf *sb, const char *token)
 static const char	*g_def_ctx = "DSH";
 static size_t		 g_def_ctxlen = 3;
 
+/* DSH_NODEGROUP_PATH as finalized in parse_invocation, so add_tokens can
+ * resolve a DSH group in TOK_GROUPS mode without threading it through. */
+static const char	*g_ngpath;
+
+static void resolve_group(struct strbuf *, const char *, const char *);
+
+/* add_tokens() modes: a plain group-file line, a -n target, or a -N group. */
+#define TOK_PLAIN	0
+#define TOK_NODES	1
+#define TOK_GROUPS	2
+
 /*
  * Split a target token on dsh's one owned separator, the first colon, into a
  * context name and the selector the context will interpret.  An explicit
@@ -547,16 +558,23 @@ emit_target(void *arg, const char *line)
 /*
  * Split a string into target tokens on comma/space/newline separators, but
  * treat a bracketed [...] span as part of its surrounding token so a range
- * like node[1-4,7] survives the comma inside the brackets.  Each token is
- * handed to expand_token().  When stop_at_comment is set, a token beginning
- * with '#' ends processing of the rest of the string (group-file comments).
- * When parse_context is set (command-line sources: -n), a leading "<context>:"
- * prefix is stripped and validated first; group-file lines pass it unset (the
- * file already is its context, so a stray colon there is part of the name).
+ * like node[1-4,7] survives the comma inside the brackets.  dsh owns the first
+ * colon of a token (the context separator); everything after it is the
+ * context's opaque selector, so once a token has passed a colon a comma no
+ * longer ends it -- a helper selector like "cluster:tag=web,status=stopped"
+ * stays one token instead of splitting into two targets.  (To list several
+ * context-prefixed targets, separate them with whitespace, not commas.)  When
+ * stop_at_comment is set, a token beginning with '#' ends the string
+ * (group-file comments).
+ *
+ * mode decides what each token becomes: TOK_PLAIN expands it as a literal DSH
+ * target (group-file lines and helper output); TOK_NODES is a -n target and
+ * TOK_GROUPS a -N group, each split into context + selector -- a built-in DSH
+ * selector resolves here (expand/resolve_group) and any other context is
+ * recorded for context_resolve().
  */
 static void
-add_tokens(struct strbuf *sb, const char *str, int stop_at_comment,
-    int parse_context)
+add_tokens(struct strbuf *sb, const char *str, int stop_at_comment, int mode)
 {
 	const char	*p = str;
 	char		 tok[1024];
@@ -564,7 +582,7 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment,
 	while (*p != '\0')
 	{
 		size_t	 len = 0;
-		int	 depth = 0;
+		int	 depth = 0, seen_colon = 0, colon_done = 0;
 
 		while (*p == ',' || *p == ' ' || *p == '\t' ||
 		    *p == '\r' || *p == '\n')
@@ -572,13 +590,25 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment,
 		if (*p == '\0')
 			break;
 		while (*p != '\0' && (depth > 0 ||
-		    (*p != ',' && *p != ' ' && *p != '\t' &&
-		     *p != '\r' && *p != '\n')))
+		    (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' &&
+		     (*p != ',' || seen_colon))))
 		{
 			if (*p == '[')
 				depth++;
 			else if (*p == ']' && depth > 0)
 				depth--;
+			else if (*p == ':' && depth == 0 && !colon_done)
+			{
+				/* First colon = context separator.  A built-in DSH
+				 * selector (a host or group name) never contains a
+				 * comma, so keep splitting there -- DSH:a,DSH:b is
+				 * two targets.  Only a helper context's selector is
+				 * opaque, so its commas stay part of the one token. */
+				colon_done = 1;
+				if (!(len == 3 && tok[0] == 'D' && tok[1] == 'S'
+				    && tok[2] == 'H'))
+					seen_colon = 1;
+			}
 			if (len < sizeof(tok) - 1)
 				tok[len++] = *p;
 			p++;
@@ -588,29 +618,30 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment,
 			break;
 		if (len == 0)
 			continue;
-		if (parse_context)
+		if (mode == TOK_PLAIN)
+			expand_token(sb, tok);	/* literal DSH target */
+		else
 		{
-			/* Command-line target (-n): split off the context.  A
-			 * built-in DSH selector is a literal host expanded here;
-			 * a helper context is recorded for context_resolve(). */
 			const char	*name, *sel;
 			size_t		 nlen;
 
 			sel = split_context(tok, &name, &nlen);
-			if (nlen == 0)
+			if (nlen != 0)			/* a helper context */
+				context_add(name, nlen,
+				    (mode == TOK_GROUPS) ? CONTEXT_OP_GROUPS
+							 : CONTEXT_OP_NODES, sel);
+			else if (mode == TOK_GROUPS)	/* built-in DSH group */
+				resolve_group(sb, g_ngpath, sel);
+			else				/* built-in DSH host (-n) */
 				expand_token(sb, sel);
-			else
-				context_add(name, nlen, CONTEXT_OP_NODES, sel);
 		}
-		else
-			expand_token(sb, tok);	/* group-file line: literal */
 	}
 }
 
 static void
 add_list(struct strbuf *sb, const char *arg)
 {
-	add_tokens(sb, arg, 0, 1);	/* command line: parse context prefix */
+	add_tokens(sb, arg, 0, TOK_NODES);	/* -n: direct targets */
 }
 
 /*
@@ -656,7 +687,7 @@ read_group_file(struct strbuf *sb, const char *path)
 		return -1;
 	}
 	while (fgets(line, sizeof(line), fp) != NULL)
-		add_tokens(sb, line, 1, 0);	/* '#' ends line; no context prefix */
+		add_tokens(sb, line, 1, TOK_PLAIN);	/* '#' ends the line */
 	if (ferror(fp))
 	{
 		/* A read error must not leave a partial, shadowing group: roll the
@@ -1293,30 +1324,11 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * explicit selection never silently runs against the node-list file. */
 	explicit_sel = (nflag != NULL || Nflag != NULL || aflag);
 
+	g_ngpath = ngpath;		/* add_tokens(TOK_GROUPS) resolves against it */
 	if (nflag != NULL)
 		add_list(&targets, nflag);
 	if (Nflag != NULL)
-	{
-		char	*copy, *g, *save;
-		if ((copy = strdup(Nflag)) == NULL)
-		{
-			perror("strdup");
-			exit(1);
-		}
-		for (g = strtok_r(copy, ", \t", &save); g != NULL;
-		     g = strtok_r(NULL, ", \t", &save))
-		{
-			const char	*name, *sel;
-			size_t		 nlen;
-
-			sel = split_context(g, &name, &nlen);
-			if (nlen == 0)
-				resolve_group(&targets, ngpath, sel);
-			else
-				context_add(name, nlen, CONTEXT_OP_GROUPS, sel);
-		}
-		free(copy);
-	}
+		add_tokens(&targets, Nflag, 0, TOK_GROUPS);
 	if (aflag)
 		resolve_all_groups(&targets, ngpath);
 	if (!explicit_sel && node_list_env != NULL)

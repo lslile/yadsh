@@ -135,12 +135,10 @@ the API token id,
 .It Ar token_secret
 the token secret (user file, 0600, only).  Alternatives:
 .Ar token_secret_file No = Ar /path
-.Pq a 0600 file ,
-.Ar token_secret_command No = Ar cmd
-.Pq e.g. a Xr pass 1 No lookup ,
+.Pq a 0600 file
 or
-.Ar auth No = Ar local
-on a cluster node.
+.Ar token_secret_command No = Ar cmd
+.Pq e.g. a Xr pass 1 No lookup .
 .It Ar verify_ssl
 .Ar true
 (default) or

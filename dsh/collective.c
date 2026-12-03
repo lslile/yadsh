@@ -107,6 +107,27 @@ collective_drop_member(struct member *ptr)
 	return 0;
 }
 
+/* True if a host string carries whitespace or a control character -- never
+ * valid in a hostname, and a sign the name (possibly from a context helper's
+ * untrusted inventory) could smuggle extra argv words or protocol lines. */
+static int
+host_has_ctl(const char *h)
+{
+	for (; *h != '\0'; h++)
+		if ((unsigned char)*h <= ' ' || (unsigned char)*h == 0x7f)
+			return 1;
+	return 0;
+}
+
+/* Compare two possibly-NULL strings for equality (both NULL == equal). */
+static int
+streq_null(const char *a, const char *b)
+{
+	if (a == (const char *)NULL || b == (const char *)NULL)
+		return a == b;
+	return strcmp(a, b) == 0;
+}
+
 int
 collective_add_member(const struct invocation *inv, char *name)
 {
@@ -219,16 +240,50 @@ collective_add_member(const struct invocation *inv, char *name)
 			}
 		}
 
+		/*
+		 * A resolved host becomes an argv word for the remote shell, so
+		 * reject one that could be read as an option (leading '-'); under
+		 * addr_fields (where a host may come from a context helper that
+		 * resolved untrusted inventory data) also reject whitespace and
+		 * control characters.  This is the single choke point for every
+		 * target source -- -n/-w, DSH group files and helper output.
+		 */
+		if (host[0] == '-' || (inv->addr_fields && host_has_ctl(host)))
+		{
+			print_error("%s: unsafe target name\n", host);
+			free(work);
+			return 1;
+		}
+
 		if ((reliable = resolv_host(host)) != (char *)NULL)
 		{
-			member = malloc(sizeof(struct member));
+			if ((member = malloc(sizeof(struct member)))
+			    == (struct member *)NULL)
+			{
+				perror("malloc");
+				exit(1);
+			}
 			memset(member, '\0', sizeof(struct member));
 			member->name = strdup(host);
 			member->reliable = strdup(reliable);
-			member->user = (user != (char *)NULL) ? strdup(user)
-							      : (char *)NULL;
-			member->port = (port != (char *)NULL) ? strdup(port)
-							      : (char *)NULL;
+			if (member->name == (char *)NULL
+			    || member->reliable == (char *)NULL)
+			{
+				perror("strdup");
+				exit(1);
+			}
+			if (user != (char *)NULL
+			    && (member->user = strdup(user)) == (char *)NULL)
+			{
+				perror("strdup");
+				exit(1);
+			}
+			if (port != (char *)NULL
+			    && (member->port = strdup(port)) == (char *)NULL)
+			{
+				perror("strdup");
+				exit(1);
+			}
 			member->responding = 1;
 		} else {
 			if (!inv->quiet)
@@ -246,7 +301,16 @@ collective_add_member(const struct invocation *inv, char *name)
 		ptr = collective;
 		do
 		{
-			if (!strcmp(member->reliable, ptr->reliable))
+			/*
+			 * Same resolved address is a duplicate -- but under
+			 * addr_fields a different login or port is a distinct
+			 * endpoint (alice@h:22 vs bob@h:2200), so the user and
+			 * port join the key and are not collapsed away.
+			 */
+			if (!strcmp(member->reliable, ptr->reliable)
+			    && (!inv->addr_fields
+				|| (streq_null(member->user, ptr->user)
+				    && streq_null(member->port, ptr->port))))
 			{
 				debug_msg("collective_add_member - dropping duplicate\n");
 				free(member->name);

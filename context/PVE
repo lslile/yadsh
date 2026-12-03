@@ -21,6 +21,7 @@
 import configparser
 import json
 import os
+import re
 import ssl
 import sys
 import urllib.error
@@ -30,12 +31,36 @@ API = 1
 VERSION = "1.0.0"
 KEYS = ("tag", "pool", "on", "vmid", "name", "type", "status", "class")
 
-PROG = "pve"
+PROG = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "pve"
+
+# A resolved endpoint becomes an argv word for the remote shell and one line of
+# the helper's protocol output, so every component is validated before it is
+# emitted: an API-supplied guest or node name is untrusted.  A host must look
+# like a hostname or IPv4 literal and must not begin with '-' (which the remote
+# shell would read as an option); a user is a conservative login token; a port
+# is digits.  This blocks a crafted VM name from injecting a newline (an extra
+# target), an '@' or ':port' (a different login/port), or an ssh option.
+_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$")
+_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def die(msg):
     sys.stderr.write("%s: %s\n" % (PROG, msg))
     sys.exit(1)
+
+
+def warn(msg):
+    sys.stderr.write("%s: %s\n" % (PROG, msg))
+
+
+def valid_endpoint(host, user, port):
+    if not host or not _HOST_RE.match(host):
+        return False
+    if user is not None and not _USER_RE.match(user):
+        return False
+    if port is not None and not (port.isdigit() and 0 < int(port) < 65536):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -105,14 +130,17 @@ def resolve_secret(cp, cluster, sect):
     cmd = sect.get("token_secret_command")
     if cmd:
         import subprocess
+        # Never echo the command, its output, or the exception: any of them can
+        # carry the secret a failing provider wrote to stderr.  Report only that
+        # it failed and, for a clean nonzero exit, the status.
         try:
             out = subprocess.run(cmd, shell=True, capture_output=True,
                                  text=True, timeout=30)
-        except Exception as e:                      # noqa: BLE001
-            die("token_secret_command for [%s] failed: %s" % (cluster, e))
+        except Exception:                           # noqa: BLE001
+            die("token_secret_command for [%s] failed to run" % cluster)
         if out.returncode != 0:
-            die("token_secret_command for [%s] exited %d: %s"
-                % (cluster, out.returncode, out.stderr.strip()))
+            die("token_secret_command for [%s] exited %d"
+                % (cluster, out.returncode))
         return out.stdout.strip()
     f = sect.get("token_secret_file")
     if f:
@@ -123,9 +151,10 @@ def resolve_secret(cp, cluster, sect):
         except OSError as e:
             die("cannot read token_secret_file for [%s]: %s" % (cluster, e))
     if sect.get("auth") == "local":
-        return None                                 # on-node, no secret here
-    die("[%s] has no token_secret, token_secret_file, token_secret_command "
-        "or auth=local" % cluster)
+        die("[%s] auth=local is not supported yet (no local ticket path); "
+            "configure a token_secret" % cluster)
+    die("[%s] has no token_secret, token_secret_file or token_secret_command"
+        % cluster)
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +209,8 @@ def parse_selector(sel):
         cluster, rest = sel, ""
     if not cluster:
         die("selector %r has an empty cluster name" % sel)
-    filt = {"class": "guest", "status": "running"}
+    filt = {}
+    status_set = False
     rest = rest.strip()
     if rest:
         for part in rest.split(","):
@@ -194,8 +224,16 @@ def parse_selector(sel):
                     die("unknown selector key %r (valid: %s)"
                         % (k, " ".join(KEYS)))
                 filt[k] = v.strip()
+                if k == "status":
+                    status_set = True
             else:
                 filt["tag"] = part            # bare word is a tag
+    filt.setdefault("class", "guest")
+    # status=running is the default for guests only; nodes have their own
+    # status vocabulary (online/offline), so do not force "running" on them --
+    # left unset, a class=node selection is not status-filtered unless asked.
+    if filt["class"] == "guest" and not status_set:
+        filt["status"] = "running"
     return user, cluster, filt
 
 
@@ -207,12 +245,14 @@ def matches(res, filt, is_node):
     if filt.get("class") == "node":
         if not is_node:
             return False
-    else:
-        if is_node:
-            return False
-        status = filt.get("status")
-        if status and status != "all" and res.get("status") != status:
-            return False
+    elif is_node:
+        return False
+    # status applies to both guests (running/stopped/...) and nodes
+    # (online/offline); it is simply absent from filt for an unfiltered
+    # class=node selection.
+    status = filt.get("status")
+    if status and status != "all" and res.get("status") != status:
+        return False
     for k, v in filt.items():
         if k in ("class", "status"):
             continue
@@ -279,6 +319,10 @@ def endpoint(res, is_node, sect, tagmap, sel_user):
     if user is None:
         user = sect.get("user")
 
+    if not valid_endpoint(host, user, port):
+        warn("skipping resource with an unsafe name/user/port: %r"
+             % (res.get("name") or res.get("node")))
+        return None
     line = host
     if user:
         line = "%s@%s" % (user, line)
@@ -368,8 +412,7 @@ CONFIGURATION
     ; domain     = unistd.com               ; suffix appended to bare guest names
 
   Instead of an inline token_secret you may use token_secret_file = /path (a
-  0600 file) or token_secret_command = <shell> (e.g. a pass/vault lookup), or
-  auth = local on a cluster node.
+  0600 file) or token_secret_command = <shell> (e.g. a pass/vault lookup).
 
   Optionally map tags to an ssh user and port (user[:port]) so resolved hosts
   carry the right login even when their address will not match your ssh_config:

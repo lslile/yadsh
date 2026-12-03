@@ -106,7 +106,9 @@ case "$a" in
   *) echo "prefix nodes port: expected -p 2222 127.0.0.3, got '$a'"; exit 1;; esac
 
 # -- batched selectors resolve in one helper run (distinct hosts both appear). -
-out=$("$DSH" -r "$SSH" -n TESTCTX:web,TESTCTX:db true 2>/dev/null)
+# Two selectors in one -n argument are separated by whitespace, not a comma --
+# a comma after a helper context's colon is part of that one opaque selector.
+out=$("$DSH" -r "$SSH" -n 'TESTCTX:web TESTCTX:db' true 2>/dev/null)
 printf '%s\n' "$out" | grep -q '127\.0\.0\.1' || { echo "batch: .1 missing"; exit 1; }
 printf '%s\n' "$out" | grep -q '127\.0\.0\.2' || { echo "batch: .2 missing"; exit 1; }
 

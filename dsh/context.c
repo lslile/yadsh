@@ -342,7 +342,9 @@ run_helper(const char *name, const char *path, const char *op,
 	char		 *buf = (char *)NULL, *argv[3];
 	size_t		  cap = 0, len = 0;
 	FILE		 *in;
-	int		  pfd[2], infd, status = 0, killed = 0, timeout;
+	struct stat	  est;
+	int		  pfd[2], infd, execfd, status = 0, killed = 0, timeout;
+	int		  io_failed = 0, io_errno = 0, reap_failed = 0;
 	pid_t		  pid;
 	time_t		  deadline;
 
@@ -374,6 +376,38 @@ run_helper(const char *name, const char *path, const char *op,
 		return -1;
 	}
 
+	/*
+	 * Open the helper itself and verify the opened inode, not just a path
+	 * that could be swapped between the check and the exec.  O_NOFOLLOW
+	 * refuses a symlink at the final component, and fstat re-checks owner and
+	 * mode on the exact descriptor the child execs via fexecve -- so the file
+	 * dsh runs is provably the one it trusted.  (The directory was checked by
+	 * trust_or_die; an ancestor-rename race needs a writable ancestor, which
+	 * the trusted install does not have.)
+	 */
+	/* Not O_CLOEXEC: fexecve() of a #! script runs the interpreter, which on a
+	 * kernel without execveat() (so glibc uses /proc/self/fd/N) must still be
+	 * able to read this descriptor -- close-on-exec would pull it out from
+	 * under the interpreter.  The parent closes it right after fork; the leak
+	 * is one read-only handle to the helper's own file in the helper. */
+	if ((execfd = open(path, O_RDONLY | O_NOFOLLOW)) < 0)
+	{
+		print_error("context %s: cannot open helper %s: %s\n",
+		    name, path, strerror(errno));
+		fclose(in);
+		return -1;
+	}
+	if (fstat(execfd, &est) != 0 || !S_ISREG(est.st_mode)
+	    || !owner_ok(est.st_uid) || (est.st_mode & (S_IWGRP | S_IWOTH)) != 0
+	    || (est.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0)
+	{
+		print_error("context %s: helper %s failed its trust re-check\n",
+		    name, path);
+		close(execfd);
+		fclose(in);
+		return -1;
+	}
+
 	envp = build_env();
 	argv[0] = (char *)path;
 	argv[1] = (char *)op;
@@ -382,6 +416,7 @@ run_helper(const char *name, const char *path, const char *op,
 	if ((pid = fork()) < 0)
 	{
 		print_error("context %s: fork: %s\n", name, strerror(errno));
+		close(execfd);
 		close(pfd[0]);
 		close(pfd[1]);
 		fclose(in);
@@ -390,7 +425,7 @@ run_helper(const char *name, const char *path, const char *op,
 	}
 	if (pid == 0)
 	{
-		/* Child: async-signal-safe calls only before execve. */
+		/* Child: async-signal-safe calls only before exec. */
 		dup2(infd, STDIN_FILENO);
 		dup2(pfd[1], STDOUT_FILENO);
 		if (pfd[0] > STDERR_FILENO)
@@ -399,9 +434,13 @@ run_helper(const char *name, const char *path, const char *op,
 			close(pfd[1]);
 		if (infd > STDERR_FILENO)
 			close(infd);
+		/* Exec the verified descriptor; fall back to the path if fexecve
+		 * is unavailable on this platform. */
+		fexecve(execfd, argv, envp);
 		execve(path, argv, envp);
 		_exit(127);
 	}
+	close(execfd);				/* parent does not need it */
 
 	/* Parent: read stdout to EOF while honoring the resolution deadline. */
 	close(pfd[1]);
@@ -429,6 +468,8 @@ run_helper(const char *name, const char *path, const char *op,
 		{
 			if (errno == EINTR)
 				continue;
+			io_failed = 1;		/* a real poll error, not EOF */
+			io_errno = errno;
 			break;
 		}
 		if (pr == 0)
@@ -438,6 +479,8 @@ run_helper(const char *name, const char *path, const char *op,
 		{
 			if (errno == EINTR)
 				continue;
+			io_failed = 1;		/* a real read error, not EOF */
+			io_errno = errno;
 			break;
 		}
 		if (r == 0)
@@ -467,17 +510,51 @@ run_helper(const char *name, const char *path, const char *op,
 	}
 	close(pfd[0]);
 
-	if (killed)
+	/*
+	 * Reap the child, still honoring the deadline: a helper that closes
+	 * stdout but then hangs must not block waitpid forever (F6).  Only a
+	 * clean WNOHANG reap of our pid is success; a non-EINTR waitpid error is
+	 * a failure, not a stale status=0 "clean exit" (F10).
+	 */
+	if (!killed && !io_failed)
 	{
+		for (;;)
+		{
+			pid_t	w = waitpid(pid, &status, WNOHANG);
+
+			if (w == pid)
+				break;			/* reaped */
+			if (w < 0 && errno != EINTR)
+			{
+				reap_failed = 1;
+				break;
+			}
+			if (deadline && time(NULL) >= deadline)
+			{
+				killed = 1;
+				break;
+			}
+			poll((struct pollfd *)NULL, (nfds_t)0, 100);
+		}
+	}
+
+	if (killed || io_failed || reap_failed)
+	{
+		/* Terminate if still running, then reap, and report the cause. */
 		kill(pid, SIGKILL);
-		waitpid(pid, &status, 0);
-		print_error("context %s: helper timed out after %d seconds\n",
-		    name, timeout);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		if (killed)
+			print_error("context %s: helper timed out after %d "
+			    "seconds\n", name, timeout);
+		else if (io_failed)
+			print_error("context %s: error reading helper output: "
+			    "%s\n", name, strerror(io_errno));
+		else
+			print_error("context %s: cannot reap helper\n", name);
 		free(buf);
 		return -1;
 	}
-	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-		;
 
 	if (buf == (char *)NULL)		/* no output at all */
 	{
