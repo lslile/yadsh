@@ -31,7 +31,10 @@ fi
 WORK=$(mktemp -d)			# mktemp -d is 0700, owned by us: trusted
 trap 'rm -rf "$WORK"' EXIT
 
-CTX="$WORK/ctx"; mkdir -p "$CTX"
+# The helper dir and files must not be group/world-writable or the trust check
+# rejects them -- set the modes explicitly, since a lax umask (e.g. 0002) would
+# otherwise make `mkdir'/`chmod +x' group-writable and fail the trusted cases.
+CTX="$WORK/ctx"; mkdir -p "$CTX"; chmod 0755 "$CTX"
 export YADSH_CONTEXT_PATH="$CTX"
 
 # argv-dumping fake remote shell (its name contains "ssh" so -p is offered).
@@ -66,7 +69,7 @@ nodes|groups)
 *) echo "bad op $1" >&2; exit 2 ;;
 esac
 EOF
-chmod +x "$CTX/TESTCTX"
+chmod 0755 "$CTX/TESTCTX"
 
 # api=2 helper, to prove version negotiation fails loud on a mismatch.
 cat > "$CTX/BADAPI" <<'EOF'
@@ -76,7 +79,7 @@ capabilities) printf 'name=BADAPI\napi=2\nops=nodes\n' ;;
 *) echo 127.0.0.1 ;;
 esac
 EOF
-chmod +x "$CTX/BADAPI"
+chmod 0755 "$CTX/BADAPI"
 
 # slow helper, to prove the resolution timeout fires.
 cat > "$CTX/SLOW" <<'EOF'
@@ -86,7 +89,7 @@ capabilities) printf 'api=1\n' ;;
 *) sleep 30 ;;
 esac
 EOF
-chmod +x "$CTX/SLOW"
+chmod 0755 "$CTX/SLOW"
 
 run() { "$DSH" -r "$SSH" "$@" 2>/dev/null | sed -n 's/.*ARGV://p'; }
 
