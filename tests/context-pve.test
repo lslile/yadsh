@@ -54,6 +54,24 @@ assert "ldap" in m.guest_tags({"tags": "infra;ldap;plb_ignore_vm"}), "semicolon"
 assert m.guest_tags({"tags": "a,b"}) == ["a", "b"], "comma"
 assert m.guest_tags({"tags": "x y"}) == ["x", "y"], "whitespace"
 assert m.guest_tags({}) == [], "empty"
+# api_get(fatal=False) must return None on an unreachable endpoint rather than
+# die(), so the cluster-scoped help probe stays non-fatal (Codex review).
+sect = {"url": "https://127.0.0.1:1/", "verify_ssl": "false"}
+assert m.api_get(sect, "x", None, None, "/version", fatal=False) is None, "nonfatal"
+# op_help must tolerate a non-list /cluster/resources 'data' (an unexpected
+# scalar response) without crashing: print the unreadable note, not TypeError.
+import io
+m.cluster_api = lambda c: ({"url": "http://x"}, None, None)
+_seq = iter([{"version": "9", "release": "r"}, 42])  # /version dict, then scalar
+m.api_get = lambda *a, **k: next(_seq)
+_old = sys.stdout
+sys.stdout = io.StringIO()
+try:
+    m.op_help("ci")
+    _got = sys.stdout.getvalue()
+finally:
+    sys.stdout = _old
+assert "not readable" in _got, "scalar resources data not handled: %r" % _got
 PY
 
 echo "context-pve: OK"

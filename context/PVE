@@ -168,9 +168,13 @@ def resolve_secret(cp, cluster, sect):
 # PVE API
 # ---------------------------------------------------------------------------
 
-def api_get(sect, cluster, token_id, secret, path):
+def api_get(sect, cluster, token_id, secret, path, fatal=True):
+    # fatal=False: a failed call returns None instead of die()ing, for an
+    # optional probe (e.g. cluster-scoped help) that must not abort the run.
     url = sect.get("url")
     if not url:
+        if not fatal:
+            return None
         die("[%s] has no url" % cluster)
     url = url.rstrip("/") + "/api2/json" + path
     req = urllib.request.Request(url)
@@ -192,9 +196,13 @@ def api_get(sect, cluster, token_id, secret, path):
         with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
             return json.loads(r.read().decode("utf-8")).get("data", [])
     except urllib.error.HTTPError as e:
+        if not fatal:
+            return None
         die("%s: HTTP %s from the PVE API (token perms or url?)"
             % (cluster, e.code))
     except Exception as e:                          # noqa: BLE001
+        if not fatal:
+            return None
         die("%s: cannot reach the PVE API: %s" % (cluster, e))
 
 
@@ -402,12 +410,17 @@ def _stdin_cluster():
     return None
 
 
-def cluster_backend(cluster):
-    """(url, version, release) for a configured cluster, live from its API."""
+def cluster_api(cluster):
+    """(sect, token_id, secret) for a configured cluster; die()s loudly if the
+    cluster is unknown or its secret cannot be resolved."""
     cp, _ = load_config()
     sect = cluster_section(cp, cluster)
-    token_id = sect.get("token_id")
-    secret = resolve_secret(cp, cluster, sect)
+    return sect, sect.get("token_id"), resolve_secret(cp, cluster, sect)
+
+
+def cluster_backend(cluster):
+    """(url, version, release) for a configured cluster, live from its API."""
+    sect, token_id, secret = cluster_api(cluster)
     data = api_get(sect, cluster, token_id, secret, "/version")
     if not isinstance(data, dict):
         data = {}
@@ -492,33 +505,38 @@ def op_help(cluster=None):
         return
     # Cluster-scoped help (PVE:<cluster>:help): the filters valid for THIS
     # cluster, tailored to its live backend, so the user sees what will match.
-    url, ver, rel = cluster_backend(cluster)
+    # An unknown cluster or an unreachable backend is a loud failure; the
+    # optional tag/pool probe below is not (fatal=False), so a token that can
+    # read /version but is denied /cluster/resources still prints the help.
+    sect, token_id, secret = cluster_api(cluster)
+    data = api_get(sect, cluster, token_id, secret, "/version")
+    if not isinstance(data, dict):
+        data = {}
+    ver, rel = data.get("version"), data.get("release")
     out = sys.stdout
     out.write("\nCLUSTER %s (live)\n" % cluster)
-    out.write("  endpoint:       %s\n" % (url or "?"))
+    out.write("  endpoint:       %s\n" % (sect.get("url") or "?"))
     out.write("  backend:        Proxmox VE %s%s\n"
               % (ver or "?", (" (%s)" % rel) if rel else ""))
     out.write("  valid filters:  %s\n" % ", ".join(KEYS))
     # Report which permission-gated filters will actually match here, by
     # sampling the cluster's resources once; a probe failure is not fatal.
-    try:
-        cp, _ = load_config()
-        sect = cluster_section(cp, cluster)
-        token_id = sect.get("token_id")
-        secret = resolve_secret(cp, cluster, sect)
-        res = api_get(sect, cluster, token_id, secret, "/cluster/resources")
-        have_tags = any(r.get("tags") for r in res if isinstance(r, dict))
-        have_pool = any(r.get("pool") for r in res if isinstance(r, dict))
-        out.write("  tag filter:     %s\n"
-                  % ("usable (guests carry tags)" if have_tags
-                     else "no tags visible -- needs VM.Audit on the token"))
-        out.write("  pool filter:    %s\n"
-                  % ("usable (guests are pooled)" if have_pool
-                     else "no pools visible -- needs Pool.Audit on the token"))
-    except SystemExit:
-        raise
-    except Exception:                               # noqa: BLE001
-        pass
+    res = api_get(sect, cluster, token_id, secret, "/cluster/resources",
+                  fatal=False)
+    # None on a failed probe, or any non-list 'data' (an unexpected scalar
+    # response): treat both as unreadable rather than iterate and crash.
+    if not isinstance(res, list):
+        out.write("  tag/pool:       resources not readable with this token "
+                  "(needs VM.Audit / Pool.Audit)\n")
+        return
+    have_tags = any(r.get("tags") for r in res if isinstance(r, dict))
+    have_pool = any(r.get("pool") for r in res if isinstance(r, dict))
+    out.write("  tag filter:     %s\n"
+              % ("usable (guests carry tags)" if have_tags
+                 else "no tags visible -- needs VM.Audit on the token"))
+    out.write("  pool filter:    %s\n"
+              % ("usable (guests are pooled)" if have_pool
+                 else "no pools visible -- needs Pool.Audit on the token"))
 
 
 def main(argv):
