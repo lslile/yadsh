@@ -1,0 +1,151 @@
+#!/bin/sh
+# dsh.dsm (DSM dialect) T15: the built-in DSH context resolver.  Exercises
+# context selection (-C), the context: prefix on -n and -N, and the default
+# DSH_NODEGROUP_PATH (the user's XDG config dir then the compiled-in system
+# dir, searched user-first).  A fake remote command stands in for the cluster.
+#
+# Every case that depends on DSH_NODEGROUP_PATH / HOME / XDG_CONFIG_HOME runs in
+# a subshell so its environment cannot leak into the next case: a `VAR=val fn'
+# assignment prefix on a shell function persists after the call in some shells
+# (dash) but not others (bash), which would bleed an explicit path into the
+# default-path cases.
+set -e
+
+DSH=${DSH:-../dsh/dsh.dsm}
+FAKE=${FAKE_RCMD:-./fake-rcmd}
+
+# Keep the parser from prepending PATH/locale setup words so the fake rcmd
+# (which exec()s argv directly, not through a shell) runs the command itself.
+export DSH_PATH=''
+unset LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY \
+      LC_NUMERIC LC_TIME LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE \
+      LC_MEASUREMENT LC_IDENTIFICATION 2>/dev/null || true
+# A clean slate: the default-path cases must not pick up a stray setting.
+unset DSH_NODEGROUP_PATH
+
+run_dsh() { "$DSH" -r "$FAKE" "$@"; }
+okn() { grep -c ': ok$'; }		# count host-tagged ": ok" output lines
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# -- -C selects the context: DSH is built in and the default; others error. ----
+run_dsh -C DSH -n 127.0.0.1 echo ok | grep -q ': ok$' || {
+	echo "-C DSH: expected a run"; exit 1; }
+if run_dsh -C bogus -n 127.0.0.1 echo ok >/dev/null 2>&1; then
+	echo "-C bogus: expected failure"; exit 1
+fi
+# A "context:selector" value on -C is the -n/-N grammar: fail with a hint that
+# names the context and the selector, not the generic unknown-context error.
+cerr=$(run_dsh -C DSH:web -n 127.0.0.1 echo ok 2>&1 >/dev/null) && {
+	echo "-C DSH:web: expected failure"; exit 1; }
+printf '%s\n' "$cerr" | grep -q -- '-N web' || {
+	echo "-C DSH:web: expected a hint naming '-N web'"; printf '%s\n' "$cerr"; exit 1; }
+
+# -- context: prefix on -n -- DSH: is stripped; an unknown context errors. ------
+n=$(run_dsh -n DSH:127.0.0.1,DSH:127.0.0.2 echo ok | okn)
+[ "$n" -eq 2 ] || { echo "-n DSH: prefix: expected 2, got $n"; exit 1; }
+if run_dsh -n bogus:127.0.0.1 echo ok >/dev/null 2>&1; then
+	echo "-n bogus: prefix: expected failure"; exit 1
+fi
+
+# -- context: prefix on -N, with an explicit path. -----------------------------
+GD="$WORK/groups"; mkdir -p "$GD"
+printf '127.0.0.1\n127.0.0.2\n' > "$GD/web"
+n=$( ( DSH_NODEGROUP_PATH="$GD"; export DSH_NODEGROUP_PATH
+	run_dsh -N DSH:web echo ok ) | okn )
+[ "$n" -eq 2 ] || { echo "-N DSH:web: expected 2, got $n"; exit 1; }
+if ( DSH_NODEGROUP_PATH="$GD"; export DSH_NODEGROUP_PATH
+	run_dsh -N bogus:web echo ok ) >/dev/null 2>&1; then
+	echo "-N bogus:web: expected failure"; exit 1
+fi
+
+# -- default path: $XDG_CONFIG_HOME/yadsh/DSH when DSH_NODEGROUP_PATH is unset. -
+X="$WORK/xdg"; mkdir -p "$X/yadsh/DSH"
+printf '127.0.0.1\n' > "$X/yadsh/DSH/grp"
+n=$( ( HOME="$WORK/nohome"; XDG_CONFIG_HOME="$X"; export HOME XDG_CONFIG_HOME
+	run_dsh -N grp echo ok ) | okn )
+[ "$n" -eq 1 ] || { echo "default XDG path: expected 1, got $n"; exit 1; }
+
+# -- default path via $HOME/.config when XDG_CONFIG_HOME is unset. --------------
+H="$WORK/home"; mkdir -p "$H/.config/yadsh/DSH"
+printf '127.0.0.1\n' > "$H/.config/yadsh/DSH/grp"
+n=$( ( unset XDG_CONFIG_HOME; HOME="$H"; export HOME
+	run_dsh -N grp echo ok ) | okn )
+[ "$n" -eq 1 ] || { echo "default HOME path: expected 1, got $n"; exit 1; }
+
+# -- a relative $XDG_CONFIG_HOME is ignored (XDG spec); HOME is used instead. ---
+n=$( ( HOME="$H"; XDG_CONFIG_HOME="relative/dir"; export HOME XDG_CONFIG_HOME
+	run_dsh -N grp echo ok ) | okn )
+[ "$n" -eq 1 ] || { echo "relative XDG ignored: expected 1 (from HOME), got $n"; exit 1; }
+
+# -- user-first precedence: the first directory with a matching file wins. ------
+U="$WORK/u"; S="$WORK/s"; mkdir -p "$U" "$S"
+printf '127.0.0.1\n127.0.0.2\n' > "$U/grp"	# user: two members
+printf '127.0.0.3\n' > "$S/grp"			# system: one member
+n=$( ( DSH_NODEGROUP_PATH="$U:$S"; export DSH_NODEGROUP_PATH
+	run_dsh -N grp echo ok ) | okn )
+[ "$n" -eq 2 ] || { echo "user-first: expected 2 (user shadows system), got $n"; exit 1; }
+
+# -- a directory named like a group is skipped, not a silent empty group. ------
+# (fopen() succeeds on a directory on Linux; read_group_file must reject it so a
+# real group file later on the path still wins for -N.)
+DU="$WORK/du"; DS="$WORK/ds"; mkdir -p "$DU/dg" "$DS"	# user 'dg' is a DIRECTORY
+printf '127.0.0.1\n' > "$DS/dg"				# system 'dg' is a real file
+n=$( ( DSH_NODEGROUP_PATH="$DU:$DS"; export DSH_NODEGROUP_PATH
+	run_dsh -N dg echo ok ) | okn )
+[ "$n" -eq 1 ] || { echo "dir-shadow: expected 1 (dir skipped, system file used), got $n"; exit 1; }
+
+# -- -a honors first-dir-wins: a group in two dirs is taken from the first. -----
+# Assert the exact host set, not just the count: the user 'dup' (.1) and the
+# system-only 'only' (.3) must run, and the shadowed system 'dup' (.2) must not.
+AU="$WORK/au"; AS="$WORK/as"; mkdir -p "$AU" "$AS"
+printf '127.0.0.1\n' > "$AU/dup"	# user 'dup': .1
+printf '127.0.0.2\n' > "$AS/dup"	# system 'dup': .2 (shadowed, must not appear)
+printf '127.0.0.3\n' > "$AS/only"	# system-only group: .3
+aout=$( ( DSH_NODEGROUP_PATH="$AU:$AS"; export DSH_NODEGROUP_PATH
+	run_dsh -a echo ok ) )
+printf '%s\n' "$aout" | grep -q '127\.0\.0\.1 *: ok$' || {
+	echo "-a dedup: .1 (user dup) should run"; printf '%s\n' "$aout"; exit 1; }
+printf '%s\n' "$aout" | grep -q '127\.0\.0\.3 *: ok$' || {
+	echo "-a dedup: .3 (system-only) should run"; printf '%s\n' "$aout"; exit 1; }
+if printf '%s\n' "$aout" | grep -q '127\.0\.0\.2'; then
+	echo "-a dedup: .2 (shadowed system dup) must not appear"; printf '%s\n' "$aout"; exit 1
+fi
+
+# -- a FIFO named like a group does not hang the search (open is non-blocking). -
+# Guarded by timeout so a regression (fopen blocking on the FIFO) fails the test
+# instead of hanging the whole run; skipped where timeout/mkfifo are absent.
+if command -v timeout >/dev/null 2>&1 && command -v mkfifo >/dev/null 2>&1; then
+	FU="$WORK/fu"; FS="$WORK/fs"; mkdir -p "$FU" "$FS"
+	printf '127.0.0.1\n' > "$FS/fg"
+	# Only assert when the FIFO was actually created: if mkfifo cannot make one
+	# here, skip rather than fall through to the real file and pass without ever
+	# exercising the blocking-open path.
+	if mkfifo "$FU/fg" 2>/dev/null && [ -p "$FU/fg" ]; then
+		n=$( ( DSH_NODEGROUP_PATH="$FU:$FS"; export DSH_NODEGROUP_PATH
+			timeout 20 "$DSH" -r "$FAKE" -N fg echo ok ) | okn )
+		[ "$n" -eq 1 ] || { echo "fifo-shadow: expected 1 (fifo skipped, system file used), got $n"; exit 1; }
+	fi
+fi
+
+# -- an explicitly EMPTY DSH_NODEGROUP_PATH disables the default and fails. -----
+# (An empty value is a deliberate "no path"; it must not silently use defaults.)
+# Prove the default is skipped by putting the requested group in the HOME default
+# location: were the empty value treated as unset, -N web would SUCCEED there.
+EH="$WORK/emptyhome"; mkdir -p "$EH/.config/yadsh/DSH"
+printf '127.0.0.1\n' > "$EH/.config/yadsh/DSH/web"
+if ( unset XDG_CONFIG_HOME; HOME="$EH"; export HOME
+	DSH_NODEGROUP_PATH=""; export DSH_NODEGROUP_PATH
+	run_dsh -N web echo ok ) >/dev/null 2>&1; then
+	echo "empty DSH_NODEGROUP_PATH: expected -N failure even though the HOME default has 'web'"; exit 1
+fi
+
+# -- -q reports the context and a default node-group path when none is set. -----
+cfg=$("$DSH" -q 2>/dev/null)
+printf '%s\n' "$cfg" | grep -q 'context.*DSH' || {
+	echo "-q: context not reported"; printf '%s\n' "$cfg"; exit 1; }
+printf '%s\n' "$cfg" | grep -q 'yadsh/DSH' || {
+	echo "-q: default node-group path not shown"; printf '%s\n' "$cfg"; exit 1; }
+
+echo "dsh-dsm-context: OK"

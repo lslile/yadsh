@@ -38,6 +38,7 @@
 .Op Fl n Ar node_list
 .Op Fl N Ar nodegroups
 .Op Fl a
+.Op Fl C Ar context
 .Op Fl f Ar fanout
 .Op Fl t Ar timeout
 .Op Fl s
@@ -123,10 +124,30 @@ ranges.  May be given more than once; the lists are unioned.
 A comma-separated list of node group names.  Each is looked up as a file of
 the same name in a directory on
 .Ev DSH_NODEGROUP_PATH ;
-its members are added to the target list.
+its members are added to the target list.  A name may carry an explicit
+.Ar context
+prefix
+.Pq Ar context : Ns Ar group ;
+see
+.Sx CONTEXTS .
 .It Fl a
-Add every node in every group file found on
+Add every node in every group found on
 .Ev DSH_NODEGROUP_PATH .
+A group name present in more than one directory is taken from the first, as with
+.Fl N .
+.It Fl C Ar context
+Select the context used to resolve target names.  A context names a resolution
+scheme; the only one built in is the
+.Ar DSH
+context, which reads flat node-group files from
+.Ev DSH_NODEGROUP_PATH
+(see
+.Sx CONTEXTS ) .
+.Ar DSH
+is also the default, so
+.Fl C
+is rarely needed; any other value is rejected, as helper contexts are not yet
+available.
 .It Fl f Ar fanout
 Maximum number of remote shell processes to run concurrently.  A value of 1
 runs serially.  The default is 64, capped to what the open-file limit allows.
@@ -290,6 +311,16 @@ A colon-separated list of directories holding node group files, searched by
 .Fl N
 and
 .Fl a .
+When unset, the
+.Ar DSH
+context falls back to a built-in default: the user's
+.Pa $XDG_CONFIG_HOME/yadsh/DSH
+(or
+.Pa ~/.config/yadsh/DSH )
+followed by the compile-time system directory
+.Pq Pa SYSCONFDIR/yadsh/DSH , Ar set by Fl Fl with-nodegroup-path .
+Directories are searched in order, so a user's group file shadows a
+system one of the same name.
 .It Ev DSH_NODE_RSH
 The remote shell command for node targets.  Overridden by
 .Fl r .
@@ -405,6 +436,63 @@ Export a local environment file before the command, forcing a copy program:
 .Bd -literal -offset indent
 $ DSH_NODE_RCP=rsync dsh.dsm -a -E ./build.env make -C /src
 .Ed
+.Sh CONTEXTS
+A
+.Em context
+is the scheme by which a target name is resolved into hosts.  The only context
+built in to
+.Nm
+is the
+.Ar DSH
+context, selected by
+.Fl C Ar DSH
+or used by default.
+.Pp
+The
+.Ar DSH
+context resolves
+.Fl N
+group names against
+.Ev DSH_NODEGROUP_PATH ,
+a search path of directories each holding flat node-group files (one target per
+line; blank lines and
+.Ql #
+comments are ignored).  When the variable is unset it falls back to the user's
+.Pa ~/.config/yadsh/DSH
+.Pq honoring Ev $XDG_CONFIG_HOME
+followed by the compile-time system directory
+.Pq Pa SYSCONFDIR/yadsh/DSH , Ar set by Fl Fl with-nodegroup-path .
+The first directory with a matching file wins, so a user's group shadows a
+system group of the same name; this holds for
+.Fl a
+too (a group name found in more than one directory is taken from the first).
+An explicitly empty
+.Ev DSH_NODEGROUP_PATH
+disables the default and leaves
+.Fl N
+and
+.Fl a
+with no directories to search.
+.Pp
+A target may name its context explicitly with a
+.Ar context : Ns Ar selector
+prefix:
+.Ar DSH : Ns Ar group
+for
+.Fl N ,
+or
+.Ar DSH : Ns Ar host
+for
+.Fl n .
+Only
+.Ar DSH
+is accepted; any other context name is rejected, as helper contexts (which
+resolve targets from an external inventory such as a hypervisor or
+orchestrator) are planned but not yet available.
+.Pp
+Because the first colon in a target is the context separator, a target name may
+not itself contain a colon; IPv6 address literals are therefore not supported as
+targets (use a hostname).
 .Sh COMPATIBILITY
 .Nm
 follows the node-side grammar of the IBM AIX DSM
@@ -417,8 +505,12 @@ unknown options rather than silently accepted.
 .Pp
 The context selector
 .Fl C
-is reserved for pluggable context modules (planned): it is accepted but
-currently reports that contexts are not yet available.
+currently offers only the built-in
+.Ar DSH
+context
+.Pq see Sx CONTEXTS ;
+any other context name is rejected, as pluggable helper contexts are planned
+but not yet available.
 .Pp
 Local-script execution
 .Pq Fl e

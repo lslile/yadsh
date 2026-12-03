@@ -68,6 +68,14 @@
 #define DSHPATH_DFLT ""
 #endif
 
+#if !defined(YADSH_NODEGROUP_PATH_DEFAULT)
+/* Compiled-in system default for the built-in DSH context's node-group search
+ * path, used when DSH_NODEGROUP_PATH is unset (after the user's XDG dir).  The
+ * build injects the real value via AM_CPPFLAGS (dsh/Makefile.am); this fallback
+ * keeps a direct compile sane. */
+#define YADSH_NODEGROUP_PATH_DEFAULT "/usr/local/etc/yadsh/DSH"
+#endif
+
 #define MAX_FANOUT(x)	((x - 3) / 3)
 #define DSM_TIMEOUT	0		/* DSM default: wait indefinitely */
 
@@ -481,14 +489,45 @@ expand_token(struct strbuf *sb, const char *token)
 }
 
 /*
+ * Strip a leading "<context>:" prefix from a command-line target token and
+ * validate the context against those dsh knows.  Only the built-in DSH context
+ * exists today: an explicit "DSH:" prefix is accepted (and stripped), a token
+ * with no prefix uses the default context (also DSH, enforced at -C), and any
+ * other "<name>:" prefix is a hard error rather than a silently mis-parsed host
+ * -- helper contexts arrive later.  dsh owns only this first-colon split; the
+ * remainder (the selector) is the context's to interpret (for DSH: a group
+ * name via -N, or a literal host via -n).  Returns a pointer into `token` at
+ * the selector; exits on an unknown context.
+ */
+static const char *
+strip_context(const char *token)
+{
+	const char	*colon = strchr(token, ':');
+	size_t		 clen;
+
+	if (colon == (const char *)NULL)
+		return token;			/* no prefix: default (DSH) */
+	clen = (size_t)(colon - token);
+	if (clen == 3 && strncmp(token, "DSH", 3) == 0)
+		return colon + 1;		/* explicit DSH: context */
+	print_error("context '%.*s' is not available (only the built-in DSH "
+	    "context exists; helper contexts arrive later)\n", (int)clen, token);
+	exit(1);
+}
+
+/*
  * Split a string into target tokens on comma/space/newline separators, but
  * treat a bracketed [...] span as part of its surrounding token so a range
  * like node[1-4,7] survives the comma inside the brackets.  Each token is
  * handed to expand_token().  When stop_at_comment is set, a token beginning
  * with '#' ends processing of the rest of the string (group-file comments).
+ * When parse_context is set (command-line sources: -n), a leading "<context>:"
+ * prefix is stripped and validated first; group-file lines pass it unset (the
+ * file already is its context, so a stray colon there is part of the name).
  */
 static void
-add_tokens(struct strbuf *sb, const char *str, int stop_at_comment)
+add_tokens(struct strbuf *sb, const char *str, int stop_at_comment,
+    int parse_context)
 {
 	const char	*p = str;
 	char		 tok[1024];
@@ -519,33 +558,141 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment)
 		if (stop_at_comment && tok[0] == '#')
 			break;
 		if (len > 0)
-			expand_token(sb, tok);
+			expand_token(sb,
+			    parse_context ? strip_context(tok) : tok);
 	}
 }
 
 static void
 add_list(struct strbuf *sb, const char *arg)
 {
-	add_tokens(sb, arg, 0);
+	add_tokens(sb, arg, 0, 1);	/* command line: parse context prefix */
 }
 
 /*
  * Read a node-group file, adding each whitespace-separated name.  Blank lines
  * and lines beginning with '#' are ignored.  Returns 0 on success, -1 if the
- * file could not be opened.
+ * file could not be opened, is not a regular file, or could not be read in
+ * full.  On failure errno is left meaningful for the caller's strerror(), and
+ * any targets added from a file that then failed mid-read are rolled back, so a
+ * partial group never lingers and never shadows a complete copy later on the
+ * search path.
  */
 static int
 read_group_file(struct strbuf *sb, const char *path)
 {
-	FILE	*fp;
-	char	 line[4096];
+	FILE		*fp;
+	char		 line[4096];
+	struct stat	 st;
+	size_t		 saved_len = sb->len;
+	int		 fd, fs, saved;
 
-	if ((fp = fopen(path, "r")) == NULL)
+	/* Open non-blocking and check the type BEFORE reading: fopen() blocks
+	 * forever on a FIFO (O_RDONLY waits for a writer) and opens a directory
+	 * happily on Linux.  A non-regular entry named like a group must count as
+	 * "not found" so -N/-a reach a real group file later on the path -- without
+	 * hanging on the way.  (O_NONBLOCK has no effect on regular-file reads.)
+	 * Leave errno meaningful: keep an fstat() failure's errno, else EISDIR for
+	 * the non-regular case; save it across close(), which may clobber errno. */
+	if ((fd = open(path, O_RDONLY | O_NONBLOCK)) < 0)
 		return -1;
+	fs = fstat(fd, &st);
+	if (fs != 0 || !S_ISREG(st.st_mode))
+	{
+		saved = (fs != 0) ? errno : EISDIR;
+		close(fd);
+		errno = saved;
+		return -1;
+	}
+	if ((fp = fdopen(fd, "r")) == (FILE *)NULL)
+	{
+		saved = errno;
+		close(fd);
+		errno = saved;
+		return -1;
+	}
 	while (fgets(line, sizeof(line), fp) != NULL)
-		add_tokens(sb, line, 1);	/* '#' ends the line */
+		add_tokens(sb, line, 1, 0);	/* '#' ends line; no context prefix */
+	if (ferror(fp))
+	{
+		/* A read error must not leave a partial, shadowing group: roll the
+		 * target buffer back to what it held before this file, then fail. */
+		saved = errno;
+		fclose(fp);
+		sb->len = saved_len;
+		if (sb->buf != (char *)NULL)
+			sb->buf[saved_len] = '\0';
+		errno = saved;
+		return -1;
+	}
 	fclose(fp);
 	return 0;
+}
+
+/*
+ * Build the default DSH node-group search path, used when DSH_NODEGROUP_PATH is
+ * unset.  The user's XDG config directory comes first (so a user's groups
+ * shadow the system's), then the compiled-in system default
+ * YADSH_NODEGROUP_PATH_DEFAULT ($(sysconfdir)/yadsh/DSH by default).
+ *
+ *   user:  $XDG_CONFIG_HOME/yadsh/DSH, else $HOME/.config/yadsh/DSH.  Per the
+ *          XDG spec a relative $XDG_CONFIG_HOME is ignored (only an absolute
+ *          path counts); with neither XDG nor HOME usable the user element is
+ *          omitted and only the system default remains.
+ *
+ * XDG_CONFIG_HOME and HOME are not DSH_* variables, so they are read with plain
+ * getenv() (not env_get()); -X must not hide them.  Returns a malloc'd string
+ * the caller frees; exits on OOM.
+ */
+static char *
+default_nodegroup_path(void)
+{
+	const char	*xdg = getenv("XDG_CONFIG_HOME");
+	const char	*home = getenv("HOME");
+	char		*user = (char *)NULL;
+	char		*path;
+	size_t		 n;
+
+	if (xdg != (const char *)NULL && xdg[0] == '/')
+	{
+		n = strlen(xdg) + sizeof("/yadsh/DSH");
+		if ((user = (char *)malloc(n)) == (char *)NULL)
+		{
+			perror("malloc");
+			exit(1);
+		}
+		snprintf(user, n, "%s/yadsh/DSH", xdg);
+	}
+	else if (home != (const char *)NULL && home[0] == '/')
+	{
+		n = strlen(home) + sizeof("/.config/yadsh/DSH");
+		if ((user = (char *)malloc(n)) == (char *)NULL)
+		{
+			perror("malloc");
+			exit(1);
+		}
+		snprintf(user, n, "%s/.config/yadsh/DSH", home);
+	}
+
+	if (user == (char *)NULL)
+	{
+		if ((path = strdup(YADSH_NODEGROUP_PATH_DEFAULT)) == (char *)NULL)
+		{
+			perror("strdup");
+			exit(1);
+		}
+		return path;
+	}
+
+	n = strlen(user) + 1 + sizeof(YADSH_NODEGROUP_PATH_DEFAULT);
+	if ((path = (char *)malloc(n)) == (char *)NULL)
+	{
+		perror("malloc");
+		exit(1);
+	}
+	snprintf(path, n, "%s:%s", user, YADSH_NODEGROUP_PATH_DEFAULT);
+	free(user);
+	return path;
 }
 
 /* Resolve one named group by searching each directory in DSH_NODEGROUP_PATH. */
@@ -586,7 +733,9 @@ resolve_group(struct strbuf *sb, const char *ngpath, const char *group)
 static void
 resolve_all_groups(struct strbuf *sb, const char *ngpath)
 {
-	char	*copy, *dir, *save;
+	char	 *copy, *dir, *save;
+	char	**seen = (char **)NULL;	/* group names already taken */
+	size_t	  nseen = 0, i;
 
 	if (ngpath == NULL || *ngpath == '\0')
 	{
@@ -609,16 +758,48 @@ resolve_all_groups(struct strbuf *sb, const char *ngpath)
 			continue;
 		while ((ent = readdir(d)) != NULL)
 		{
-			struct stat	st;
+			struct stat	 st;
+			char		**tmp;
+			int		 dup = 0;
 
 			if (ent->d_name[0] == '.')
 				continue;
+			/* First directory with a given group name wins, so a
+			 * user group shadows a system group of the same name --
+			 * the same precedence -N uses.  Without this, -a would
+			 * union both and run on hosts -N would have shadowed. */
+			for (i = 0; i < nseen; i++)
+				if (strcmp(seen[i], ent->d_name) == 0)
+				{
+					dup = 1;
+					break;
+				}
+			if (dup)
+				continue;
 			snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
-			if (stat(path, &st) == 0 && S_ISREG(st.st_mode))
-				(void)read_group_file(sb, path);
+			if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+				continue;
+			if (read_group_file(sb, path) != 0)
+				continue;	/* unreadable: not taken */
+			if ((tmp = (char **)realloc(seen,
+			    sizeof(char *) * (nseen + 1))) == (char **)NULL)
+			{
+				perror("realloc");
+				exit(1);
+			}
+			seen = tmp;
+			if ((seen[nseen] = strdup(ent->d_name)) == (char *)NULL)
+			{
+				perror("strdup");
+				exit(1);
+			}
+			nseen++;
 		}
 		closedir(d);
 	}
+	for (i = 0; i < nseen; i++)
+		free(seen[i]);
+	free(seen);
 	free(copy);
 }
 
@@ -657,7 +838,7 @@ show_config(const char *rsh, int fanout, int timeout, const char *syntax,
 	    (ngpath && *ngpath) ? ngpath : "(unset)");
 	printf("  node list (DSH_NODE_LIST):        %s\n",
 	    (nodelist && *nodelist) ? nodelist : "(unset)");
-	printf("  contexts:                         (none; arrives in T15)\n");
+	printf("  context (-C):                     DSH (built-in)\n");
 	return 0;
 }
 
@@ -689,7 +870,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 
 	/* Resolved settings (env defaults, then flag overrides). */
 	char		*rsh, *node_opts, *dsh_path, *syntax;
-	char		*ngpath, *node_list_env, *envp;
+	char		*ngpath, *ngpath_default = (char *)NULL;
+	char		*node_list_env, *envp;
 	int		 csh;		/* 1 => csh syntax, 0 => sh/ksh syntax */
 	char		*remote_script = NULL;	/* -e: random /tmp path (T5) */
 	char		*remote_env = NULL;	/* -E: random /tmp path (T5) */
@@ -885,10 +1067,29 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		exit(1);
 	}
 
-	if (Cflag != NULL)
+	/* Context selection (-C / DSH_CONTEXT default).  Only the built-in DSH
+	 * context exists; -C may name it explicitly, but any other value is a
+	 * hard error until helper contexts land.  The default context (no -C) is
+	 * DSH, so an unprefixed target token resolves through the DSH context. */
+	if (Cflag != NULL && strcmp(Cflag, "DSH") != 0)
 	{
-		print_error("-C %s: context modules are not implemented yet "
-		    "(arrives in T15)\n", Cflag);
+		char	*colon = strchr(Cflag, ':');
+
+		if (colon != NULL)
+		{
+			/* A "context:selector" value is the -n/-N target
+			 * grammar, not a -C context name.  Point the user at
+			 * the two forms that do what they meant. */
+			print_error("-C %s: -C names a context, not a "
+			    "context:selector target; did you mean "
+			    "-C %.*s -N %s, or -N %s?\n",
+			    Cflag, (int)(colon - Cflag), Cflag, colon + 1,
+			    Cflag);
+			exit(1);
+		}
+		print_error("-C %s: context '%s' is not available (only the "
+		    "built-in DSH context exists; helper contexts arrive "
+		    "later)\n", Cflag, Cflag);
 		exit(1);
 	}
 
@@ -984,6 +1185,14 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	    ((envp = env_get("DSH_NODE_OPTS")) ? envp : NULL);
 	dsh_path = (envp = env_get("DSH_PATH")) ? envp : DSHPATH_DFLT;
 	ngpath = env_get("DSH_NODEGROUP_PATH");
+	/* When DSH_NODEGROUP_PATH is truly unset (or -X filtered it out), the
+	 * built-in DSH context falls back to its default search path: the user's
+	 * XDG config dir, then the compiled-in system default.  An explicitly EMPTY
+	 * value is left as-is (not defaulted), so it still fails loud in
+	 * resolve_group()/resolve_all_groups() -- a deliberate "no path" must not
+	 * silently resolve against the defaults. */
+	if (ngpath == NULL)
+		ngpath = ngpath_default = default_nodegroup_path();
 	node_list_env = env_get("DSH_NODE_LIST");
 
 	/* -s streaming disables per-target buffering; DSM buffers by default. */
@@ -1026,7 +1235,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		}
 		for (g = strtok_r(copy, ", \t", &save); g != NULL;
 		     g = strtok_r(NULL, ", \t", &save))
-			resolve_group(&targets, ngpath, g);
+			resolve_group(&targets, ngpath, strip_context(g));
 		free(copy);
 	}
 	if (aflag)
@@ -1373,6 +1582,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 
 	free(nflag);
 	free(Nflag);
+	free(ngpath_default);	/* NULL unless the default path was built */
 	free(lflag);
 	free(oflag);
 	free(rflag);

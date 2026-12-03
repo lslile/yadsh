@@ -1,5 +1,10 @@
 
-AM_CPPFLAGS =	$(RL_CFLAGS)
+# T15: inject the compiled-in default DSH node-group path here (not via
+# AC_DEFINE) so $(sysconfdir) expands at make time under --prefix/--sysconfdir
+# rather than freezing to ${prefix}/etc when configure ran.  Only parse_dsm.c
+# reads it; the pssp build ignores the macro.
+AM_CPPFLAGS =	$(RL_CFLAGS) \
+		-DYADSH_NODEGROUP_PATH_DEFAULT='"$(NODEGROUP_PATH_DEFAULT)"'
 
 AM_CFLAGS =	$(SANITIZE_FLAGS) $(PTHREAD_CFLAGS)
 AM_LDFLAGS =	$(SANITIZE_FLAGS) $(PTHREAD_CFLAGS)

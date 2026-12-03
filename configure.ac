@@ -290,6 +290,56 @@ else
 	AC_DEFINE_UNQUOTED(DSHPATH_DFLT,"$with_dshpath", Define to specify the default DSHPATH.)
 fi
 
+dnl ******************************
+dnl --with-nodegroup-path (T15)
+dnl ******************************
+dnl Compiled-in default search path for the built-in DSH context's node-group
+dnl files, used when DSH_NODEGROUP_PATH is unset (after the user's XDG config
+dnl dir).  Defaults to $(sysconfdir)/yadsh/DSH; a packager may override it, or
+dnl extend it with a colon-separated list.  It is injected into the build via
+dnl AM_CPPFLAGS at make time (dsh/Makefile.am), NOT with AC_DEFINE here, so that
+dnl $(sysconfdir) expands under --prefix/--sysconfdir instead of freezing to the
+dnl literal ${prefix}/etc at configure time.
+AC_ARG_WITH([nodegroup-path],
+  [AS_HELP_STRING([--with-nodegroup-path=PATH],
+    [compiled-in default DSH node-group search path @<:@SYSCONFDIR/yadsh/DSH@:>@])],
+  [], [with_nodegroup_path=''])
+AS_IF([test "x$with_nodegroup_path" = x \
+       || test "x$with_nodegroup_path" = xyes \
+       || test "x$with_nodegroup_path" = xno],
+  [NODEGROUP_PATH_DEFAULT='$(sysconfdir)/yadsh/DSH'],
+  [dnl The value is substituted verbatim into a make variable and then into a
+   dnl single-quoted -D"..." compiler argument, so it must be used literally.
+   dnl Reject every character that is special in one of those layers rather than
+   dnl try to escape each: quote/backslash (shell, C string), `$'/backtick (make
+   dnl and shell expansion, e.g. $(sysconfdir) or $(shell ...)), `#' (starts a
+   dnl comment in a make assignment, truncating the value) and a newline (ends
+   dnl the make assignment line).  (The default, set in the other branch,
+   dnl intentionally keeps its own $(sysconfdir).)
+   AS_CASE([$with_nodegroup_path],
+     [*\'* | *\"* | *\\* | *\$* | *\`*],
+       [AC_MSG_ERROR([--with-nodegroup-path must not contain quotes, a backslash, a dollar sign, or a backtick])])
+   AS_CASE([$with_nodegroup_path],
+     [*"$as_nl"*],
+       [AC_MSG_ERROR([--with-nodegroup-path must not contain a newline])])
+   dnl A literal hash cannot go in an AS_CASE pattern (m4 mangles it), so detect
+   dnl it with parameter expansion: stripping from the first hash changes the
+   dnl value only when one is present.  A hash would start a comment in the make
+   dnl assignment and truncate the path.
+   AS_IF([test "x$with_nodegroup_path" != "x${with_nodegroup_path%%[#]*}"],
+     [AC_MSG_ERROR([--with-nodegroup-path must not contain a hash])])
+   dnl Leading or trailing whitespace is trimmed by make from the assignment, so
+   dnl it would not survive literally.  (Internal whitespace is preserved and is
+   dnl allowed.)  Use shell variables for the space and tab so no literal tab has
+   dnl to appear in an AS_CASE pattern.
+   dsh_sp=' '
+   dsh_tab=`printf '\t'`
+   AS_CASE([$with_nodegroup_path],
+     ["$dsh_sp"* | "$dsh_tab"* | *"$dsh_sp" | *"$dsh_tab"],
+       [AC_MSG_ERROR([--with-nodegroup-path must not have leading or trailing whitespace])])
+   NODEGROUP_PATH_DEFAULT="$with_nodegroup_path"])
+AC_SUBST([NODEGROUP_PATH_DEFAULT])
+
 dnl Checks for header files.
 AC_HEADER_STDC
 AC_HEADER_SYS_WAIT

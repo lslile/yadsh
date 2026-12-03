@@ -84,10 +84,12 @@ if "$DSH" -r "$FAKE" echo ok >/dev/null 2>&1; then
 	echo "no targets: expected failure"; exit 1
 fi
 
-# -C selects a context module, which is not implemented yet (T15): it must
-# error rather than silently run.
+# -C selects the resolution context.  Only the built-in DSH context exists;
+# any other name is rejected rather than silently run.  (The DSH context itself
+# -- default path, context: prefixes, precedence -- is covered by
+# dsh-dsm-context.test.)
 if run_dsh -C somectx -n 127.0.0.1 echo ok >/dev/null 2>&1; then
-	echo "-C: expected 'not implemented' failure"; exit 1
+	echo "-C somectx: expected an 'unavailable context' failure"; exit 1
 fi
 
 # -X ignores DSH_* variables: DSH_FANOUT=9 is dropped, so -q reports the
