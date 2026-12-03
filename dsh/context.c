@@ -67,6 +67,12 @@ static struct ctx_batch	*batches;
 static char		**negotiated;
 static size_t		  nnegotiated;
 
+/* A single introspection request (a CONTEXT:help / :version / :capabilities
+ * target), recorded by the parser and run in place of resolving targets. */
+static char		 *intro_name;
+static char		 *intro_verb;
+static char		 *intro_cluster;
+
 static const char *
 context_path(void)
 {
@@ -171,6 +177,10 @@ context_free(void)
 	free(negotiated);
 	negotiated = (char **)NULL;
 	nnegotiated = 0;
+	free(intro_name);
+	free(intro_verb);
+	free(intro_cluster);
+	intro_name = intro_verb = intro_cluster = (char *)NULL;
 }
 
 /*
@@ -267,15 +277,15 @@ trust_or_die(const char *dir, const char *path, const char *name)
  * the parent; the child replaces its image).
  */
 static char **
-build_env(void)
+build_env(const char *name)
 {
 	static const char *const pass[] = { "HOME", "XDG_CONFIG_HOME", "LANG" };
 	char		**envp;
 	size_t		  n = 0, i;
 	char		  api[32];
 
-	/* worst case: PATH + api + one per passed var + NULL */
-	if ((envp = (char **)malloc((2 + (sizeof(pass) / sizeof(pass[0])) + 1)
+	/* worst case: PATH + api + name + one per passed var + NULL */
+	if ((envp = (char **)malloc((3 + (sizeof(pass) / sizeof(pass[0])) + 1)
 	    * sizeof(*envp))) == (char **)NULL)
 	{
 		perror("malloc");
@@ -292,6 +302,22 @@ build_env(void)
 	{
 		perror("strdup");
 		exit(1);
+	}
+	/* The helper's self-name: dsh execs it via fexecve, so the kernel makes
+	 * the script's argv[0] /proc/self/fd/N (a bare fd number) -- useless for
+	 * the helper's own messages.  Hand it the real context name instead. */
+	if (name != (const char *)NULL && *name != '\0')
+	{
+		size_t	 len = strlen("YADSH_CONTEXT_NAME=") + strlen(name) + 1;
+		char	*kv;
+
+		if ((kv = (char *)malloc(len)) == (char *)NULL)
+		{
+			perror("malloc");
+			exit(1);
+		}
+		snprintf(kv, len, "YADSH_CONTEXT_NAME=%s", name);
+		envp[n++] = kv;
 	}
 	for (i = 0; i < sizeof(pass) / sizeof(pass[0]); i++)
 	{
@@ -408,7 +434,7 @@ run_helper(const char *name, const char *path, const char *op,
 		return -1;
 	}
 
-	envp = build_env();
+	envp = build_env(name);
 	argv[0] = (char *)path;
 	argv[1] = (char *)op;
 	argv[2] = (char *)NULL;
@@ -744,4 +770,104 @@ context_resolve(const struct invocation *inv,
 	}
 
 	context_free();
+}
+
+/*
+ * Introspection: a CONTEXT:VERB (or CONTEXT:CLUSTER:VERB) target, where VERB is
+ * help, version, or capabilities, runs that op on the helper instead of
+ * resolving targets.  The parser records one with context_add_introspect() and,
+ * if context_introspect_pending(), runs context_run_introspect() in place of
+ * the whole resolve/execute path, then exits.
+ */
+void
+context_add_introspect(const char *name, size_t namelen, const char *verb,
+    const char *cluster, size_t clusterlen)
+{
+	if (intro_name != (char *)NULL)
+		return;			/* first wins; introspection is terminal */
+	if ((intro_name = (char *)malloc(namelen + 1)) == (char *)NULL)
+	{
+		perror("malloc");
+		exit(1);
+	}
+	memcpy(intro_name, name, namelen);
+	intro_name[namelen] = '\0';
+	if ((intro_verb = strdup(verb)) == (char *)NULL)
+	{
+		perror("strdup");
+		exit(1);
+	}
+	if (cluster != (const char *)NULL && clusterlen > 0)
+	{
+		if ((intro_cluster = (char *)malloc(clusterlen + 1))
+		    == (char *)NULL)
+		{
+			perror("malloc");
+			exit(1);
+		}
+		memcpy(intro_cluster, cluster, clusterlen);
+		intro_cluster[clusterlen] = '\0';
+	}
+}
+
+int
+context_introspect_pending(void)
+{
+	return intro_name != (char *)NULL;
+}
+
+int
+context_run_introspect(void)
+{
+	const char	*dir = context_path();
+	char		*path, *out, *input = (char *)NULL;
+	size_t		 plen;
+	int		 rc;
+
+	if (!name_ok(intro_name))
+	{
+		print_error("context '%s' is not a valid context name\n",
+		    intro_name);
+		exit(1);
+	}
+	plen = strlen(dir) + 1 + strlen(intro_name) + 1;
+	if ((path = (char *)malloc(plen)) == (char *)NULL)
+	{
+		perror("malloc");
+		exit(1);
+	}
+	snprintf(path, plen, "%s/%s", dir, intro_name);
+
+	trust_or_die(dir, path, intro_name);
+
+	/* A cluster-scoped verb (CONTEXT:CLUSTER:help) hands the cluster to the
+	 * helper on stdin; the bare form sends nothing. */
+	if (intro_cluster != (char *)NULL)
+	{
+		size_t	 ilen = strlen(intro_cluster) + 2;
+
+		if ((input = (char *)malloc(ilen)) == (char *)NULL)
+		{
+			perror("malloc");
+			exit(1);
+		}
+		snprintf(input, ilen, "%s\n", intro_cluster);
+	}
+
+	rc = run_helper(intro_name, path, intro_verb,
+	    (input != (char *)NULL) ? input : "", &out);
+	free(input);
+	free(path);
+	if (rc != 0)
+	{
+		context_free();
+		return 1;		/* run_helper already surfaced the error */
+	}
+	if (out != (char *)NULL)
+	{
+		fputs(out, stdout);
+		free(out);
+	}
+	context_free();
+	return 0;
 }

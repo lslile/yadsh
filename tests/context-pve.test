@@ -26,16 +26,34 @@ printf '%s\n' "$caps" | grep -q '^ops=nodes,groups$' || {
 printf '%s\n' "$caps" | grep -q '^keys=.*tag.*pool.*' || {
 	echo "capabilities: expected a keys= line"; exit 1; }
 
-# -- version: human line naming the helper and protocol. -----------------------
-python3 "$PVE" version | grep -qi 'pve' || { echo "version: no pve"; exit 1; }
+# -- version: human line naming the helper and protocol.  (</dev/null: a bare
+#    introspection op reads an optional cluster from stdin; none here.) --------
+python3 "$PVE" version </dev/null | grep -qi 'pve' || { echo "version: no pve"; exit 1; }
 
 # -- help (and a bare run) print the configuration documentation. --------------
-python3 "$PVE" help | grep -q 'PVE.conf' || { echo "help: no config docs"; exit 1; }
-python3 "$PVE" | grep -qi 'token_secret' || { echo "bare: no config docs"; exit 1; }
+python3 "$PVE" help </dev/null | grep -q 'PVE.conf' || { echo "help: no config docs"; exit 1; }
+python3 "$PVE" </dev/null | grep -qi 'token_secret' || { echo "bare: no config docs"; exit 1; }
+python3 "$PVE" help </dev/null | grep -q 'INTROSPECTION' || {
+	echo "help: no introspection section"; exit 1; }
 
 # -- an unknown op fails loud. -------------------------------------------------
-if python3 "$PVE" bogus >/dev/null 2>&1; then
+if python3 "$PVE" bogus </dev/null >/dev/null 2>&1; then
 	echo "unknown op: expected failure"; exit 1
 fi
+
+# -- tag parsing splits Proxmox's ';'-separated tags, not just ',' (regression
+#    for a filter like tag=ldap matching "infra;ldap;plb_ignore_vm"). ----------
+python3 - "$PVE" <<'PY' || { echo "tag-split: ';' not handled"; exit 1; }
+import importlib.util, importlib.machinery, sys
+# The helper has no .py suffix, so name a source loader explicitly.
+loader = importlib.machinery.SourceFileLoader("pvehelper", sys.argv[1])
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+assert "ldap" in m.guest_tags({"tags": "infra;ldap;plb_ignore_vm"}), "semicolon"
+assert m.guest_tags({"tags": "a,b"}) == ["a", "b"], "comma"
+assert m.guest_tags({"tags": "x y"}) == ["x", "y"], "whitespace"
+assert m.guest_tags({}) == [], "empty"
+PY
 
 echo "context-pve: OK"

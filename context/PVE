@@ -31,7 +31,12 @@ API = 1
 VERSION = "1.0.0"
 KEYS = ("tag", "pool", "on", "vmid", "name", "type", "status", "class")
 
-PROG = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "pve"
+# dsh runs this helper via fexecve of the #! script, so the kernel rewrites the
+# script's argv[0] to /proc/self/fd/N (basename: a bare fd number).  Trust the
+# name dsh passes in the environment; fall back to argv[0] for a direct run.
+PROG = (os.environ.get("YADSH_CONTEXT_NAME")
+        or (os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0]
+            else "PVE"))
 
 # A resolved endpoint becomes an argv word for the remote shell and one line of
 # the helper's protocol output, so every component is validated before it is
@@ -380,9 +385,43 @@ def op_capabilities():
     print("keys=%s" % ",".join(KEYS))
 
 
-def op_version():
+def _stdin_cluster():
+    """An introspection op (help/version) may be scoped to a cluster, which dsh
+    hands over as one line on stdin (PVE:<cluster>:help).  Bare PVE:help sends
+    nothing.  Never block on a terminal when the helper is run by hand."""
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return None
+        data = sys.stdin.read()
+    except Exception:                               # noqa: BLE001
+        return None
+    for line in data.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line
+    return None
+
+
+def cluster_backend(cluster):
+    """(url, version, release) for a configured cluster, live from its API."""
+    cp, _ = load_config()
+    sect = cluster_section(cp, cluster)
+    token_id = sect.get("token_id")
+    secret = resolve_secret(cp, cluster, sect)
+    data = api_get(sect, cluster, token_id, secret, "/version")
+    if not isinstance(data, dict):
+        data = {}
+    return sect.get("url"), data.get("version"), data.get("release")
+
+
+def op_version(cluster=None):
     print("%s %s (yadsh PVE context helper, protocol api %d)"
           % (PROG, VERSION, API))
+    if cluster:
+        url, ver, rel = cluster_backend(cluster)
+        print("cluster %s: Proxmox VE %s%s at %s"
+              % (cluster, ver or "?", (" / " + rel) if rel else "",
+                 url or "?"))
 
 
 DOCS = """\
@@ -436,8 +475,50 @@ SELECTOR GRAMMAR  ( [user@]<cluster>:<k=v>[,<k=v>...] )
   guests to one hypervisor.  A bare word (PVE:unistd:web) means tag=web.  A
   leading user@ sets the ssh login for every host the selector resolves to.
 
+INTROSPECTION
+  dsh.dsm -N PVE:help                this text (static, offline, no API call)
+  dsh.dsm -N PVE:<cluster>:help      the above plus that cluster's live backend
+                                     version and which filters will match there
+  dsh.dsm -N PVE:version             the helper version
+  dsh.dsm -N PVE:<cluster>:version   plus the cluster's Proxmox VE version
+
 See dsh.context.pve(1) for the full description.
 """
+
+
+def op_help(cluster=None):
+    sys.stdout.write(DOCS)
+    if not cluster:
+        return
+    # Cluster-scoped help (PVE:<cluster>:help): the filters valid for THIS
+    # cluster, tailored to its live backend, so the user sees what will match.
+    url, ver, rel = cluster_backend(cluster)
+    out = sys.stdout
+    out.write("\nCLUSTER %s (live)\n" % cluster)
+    out.write("  endpoint:       %s\n" % (url or "?"))
+    out.write("  backend:        Proxmox VE %s%s\n"
+              % (ver or "?", (" (%s)" % rel) if rel else ""))
+    out.write("  valid filters:  %s\n" % ", ".join(KEYS))
+    # Report which permission-gated filters will actually match here, by
+    # sampling the cluster's resources once; a probe failure is not fatal.
+    try:
+        cp, _ = load_config()
+        sect = cluster_section(cp, cluster)
+        token_id = sect.get("token_id")
+        secret = resolve_secret(cp, cluster, sect)
+        res = api_get(sect, cluster, token_id, secret, "/cluster/resources")
+        have_tags = any(r.get("tags") for r in res if isinstance(r, dict))
+        have_pool = any(r.get("pool") for r in res if isinstance(r, dict))
+        out.write("  tag filter:     %s\n"
+                  % ("usable (guests carry tags)" if have_tags
+                     else "no tags visible -- needs VM.Audit on the token"))
+        out.write("  pool filter:    %s\n"
+                  % ("usable (guests are pooled)" if have_pool
+                     else "no pools visible -- needs Pool.Audit on the token"))
+    except SystemExit:
+        raise
+    except Exception:                               # noqa: BLE001
+        pass
 
 
 def main(argv):
@@ -445,11 +526,11 @@ def main(argv):
     if op == "capabilities":
         op_capabilities()
     elif op == "version":
-        op_version()
+        op_version(_stdin_cluster())
     elif op in ("nodes", "groups"):
         op_resolve(sys.stdin.read().splitlines())
     elif op in ("help", "usage", "-h", "--help"):
-        sys.stdout.write(DOCS)
+        op_help(_stdin_cluster())
     else:
         die("unknown op %r (nodes, groups, capabilities, version, help)" % op)
     return 0

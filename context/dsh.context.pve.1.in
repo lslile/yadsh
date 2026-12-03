@@ -24,6 +24,8 @@ not directly:
 dsh.dsm -N PVE:unistd:tag=web uptime
 dsh.dsm -n PVE:unistd:pool=infra,status=running df -h
 dsh.dsm -C PVE -N unistd uptime            # whole cluster
+dsh.dsm -N PVE:help                        # usage (static, offline)
+dsh.dsm -N PVE:unistd:help                 # + unistd's live filters
 .Ed
 .Pp
 .Nm dsh.dsm
@@ -205,11 +207,31 @@ print the machine-readable contract
 .Pq Ar name , version , api , ops , keys ;
 offline, no credentials.
 .It Cm version
-print the human version.
+print the human version.  A cluster name on stdin
+.Pq from Ar PVE:\*[Lt]cluster\*[Gt]:version
+adds that cluster's live Proxmox VE version.
 .It Cm help
 print the configuration and usage documentation
 .Pq also the default with no op .
+A cluster name on stdin
+.Pq from Ar PVE:\*[Lt]cluster\*[Gt]:help
+appends that cluster's live backend version and the filters that will actually
+match there.
 .El
+.Pp
+These introspection ops are reached through
+.Nm dsh.dsm
+by naming the verb where a selector would go:
+.Ar PVE:help ,
+.Ar PVE:version ,
+.Ar PVE:capabilities ,
+and the cluster-scoped
+.Ar PVE:\*[Lt]cluster\*[Gt]:help
+and
+.Ar PVE:\*[Lt]cluster\*[Gt]:version .
+The verb is the final colon-separated word, so an ordinary filter such as
+.Ar unistd:name=help
+is still a resolve selector.
 .Sh FILES
 .Bl -tag -width "@sysconfdir@/yadsh/context/PVE.conf" -compact
 .It Pa ~/.config/yadsh/context/PVE.conf

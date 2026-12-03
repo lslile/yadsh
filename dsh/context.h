@@ -75,4 +75,20 @@ void context_resolve(const struct invocation *inv,
 /* Release any recorded-but-unresolved batches (cleanup on an early exit path). */
 void context_free(void);
 
+/*
+ * Introspection passthrough.  A target CONTEXT:VERB or CONTEXT:CLUSTER:VERB,
+ * where VERB is help, version, or capabilities, asks the helper to describe
+ * itself rather than resolve targets.  context_add_introspect() records it (the
+ * verb is a static string; cluster is the first clusterlen bytes, 0 for the
+ * bare form); context_introspect_pending() reports whether one was seen; and
+ * context_run_introspect() trust-checks and execs the helper with that op (the
+ * cluster, if any, on stdin), copies its stdout to dsh's stdout, and returns
+ * the helper's exit status (0 on success).  It is terminal: dsh runs it in
+ * place of resolving targets and exits with that status.
+ */
+void context_add_introspect(const char *name, size_t namelen, const char *verb,
+    const char *cluster, size_t clusterlen);
+int context_introspect_pending(void);
+int context_run_introspect(void);
+
 #endif /* _context_h */

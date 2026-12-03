@@ -54,6 +54,11 @@ cat > "$CTX/TESTCTX" <<'EOF'
 #!/bin/sh
 case "$1" in
 capabilities) printf 'name=TESTCTX\napi=1\nops=nodes,groups\n' ;;
+help|version)
+	# Introspection: echo the name dsh handed us (YADSH_CONTEXT_NAME, since
+	# fexecve makes argv[0] a bare fd) and any cluster passed on stdin.
+	echo "TESTCTX $1 ($YADSH_CONTEXT_NAME)"
+	while IFS= read -r c; do [ -n "$c" ] && echo "scope=$c"; done ;;
 nodes|groups)
 	[ "$YADSH_CONTEXT_API" = 1 ] || { echo 'api env missing' >&2; exit 4; }
 	while IFS= read -r sel; do
@@ -141,6 +146,22 @@ cp "$CTX/TESTCTX" "$CTX/LOOSE"; chmod 0777 "$CTX/LOOSE"
 if err=$("$DSH" -r "$SSH" -n LOOSE:web true 2>&1 >/dev/null); then
 	echo "untrusted: expected failure"; exit 1; fi
 printf '%s\n' "$err" | grep -qi 'writable\|owned' || { echo "untrusted: no trust diagnostic: $err"; exit 1; }
+
+# -- introspection: CONTEXT:help runs the help op, prints it, exits 0 with no
+#    command, and the helper sees its real name in YADSH_CONTEXT_NAME. ---------
+out=$("$DSH" -N TESTCTX:help 2>/dev/null)
+printf '%s\n' "$out" | grep -q 'TESTCTX help (TESTCTX)' || {
+	echo "introspect help: wrong output / YADSH_CONTEXT_NAME unset: $out"; exit 1; }
+
+# -- CONTEXT:cluster:help hands the cluster to the helper on stdin. ------------
+out=$("$DSH" -N TESTCTX:prod:help 2>/dev/null)
+printf '%s\n' "$out" | grep -q 'scope=prod' || {
+	echo "introspect cluster help: cluster not on stdin: $out"; exit 1; }
+
+# -- only the exact trailing verb triggers it: 'helpless' is a resolve selector.
+a=$(run -n TESTCTX:helpless true)
+case "$a" in 127.0.0.9\|true\|) : ;;
+  *) echo "introspect edge: TESTCTX:helpless should resolve, got '$a'"; exit 1;; esac
 
 # -- a wedged helper is killed at the resolution timeout. ----------------------
 if err=$(DSH_CONTEXT_TIMEOUT=1 "$DSH" -r "$SSH" -n SLOW:x true 2>&1 >/dev/null); then

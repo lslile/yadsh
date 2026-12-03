@@ -546,6 +546,36 @@ split_context(const char *token, const char **ctxname, size_t *ctxlen)
 	return colon + 1;
 }
 
+/*
+ * A helper context's selector may be an introspection request rather than a
+ * resolve selector: VERB, or CLUSTER:VERB, where VERB is help, version, or
+ * capabilities.  If so, return 1 and set *verb to the static verb word and
+ * *cluster and *clusterlen to the cluster prefix (clusterlen 0 for the bare
+ * form, e.g. PVE:help).  The verb is the final colon word, so an ordinary
+ * filter selector (cluster:tag=help, cluster:name=version) is not mistaken for
+ * one.  Otherwise return 0 and the selector is resolved normally.
+ */
+static int
+introspect_split(const char *sel, const char **verb, const char **cluster,
+    size_t *clusterlen)
+{
+	static const char *const verbs[] = { "help", "version", "capabilities" };
+	const char	*last = strrchr(sel, ':');
+	const char	*tail = (last != (const char *)NULL) ? last + 1 : sel;
+	size_t		 i;
+
+	for (i = 0; i < sizeof(verbs) / sizeof(verbs[0]); i++)
+		if (strcmp(tail, verbs[i]) == 0)
+		{
+			*verb = verbs[i];
+			*cluster = sel;
+			*clusterlen = (last != (const char *)NULL)
+			    ? (size_t)(last - sel) : 0;
+			return 1;
+		}
+	return 0;
+}
+
 /* Append one helper-resolved target line to the target buffer (context.c emit
  * callback).  The line is a final [user@]host[:port], added verbatim; the
  * member model parses the user/port downstream, as for a DSH group-file line. */
@@ -627,9 +657,20 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment, int mode)
 
 			sel = split_context(tok, &name, &nlen);
 			if (nlen != 0)			/* a helper context */
-				context_add(name, nlen,
-				    (mode == TOK_GROUPS) ? CONTEXT_OP_GROUPS
-							 : CONTEXT_OP_NODES, sel);
+			{
+				const char	*verb, *cluster;
+				size_t		 clen;
+
+				if (introspect_split(sel, &verb, &cluster,
+				    &clen))
+					context_add_introspect(name, nlen,
+					    verb, cluster, clen);
+				else
+					context_add(name, nlen,
+					    (mode == TOK_GROUPS)
+					    ? CONTEXT_OP_GROUPS
+					    : CONTEXT_OP_NODES, sel);
+			}
 			else if (mode == TOK_GROUPS)	/* built-in DSH group */
 				resolve_group(sb, g_ngpath, sel);
 			else				/* built-in DSH host (-n) */
@@ -1333,6 +1374,12 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		resolve_all_groups(&targets, ngpath);
 	if (!explicit_sel && node_list_env != NULL)
 		read_node_list_file(&targets, node_list_env);
+
+	/* An introspection target (CONTEXT:help / :version / :capabilities) is
+	 * terminal: run that op on the helper and exit, before resolving any
+	 * other targets or requiring a command. */
+	if (context_introspect_pending())
+		exit(context_run_introspect());
 
 	/* Resolve any loadable-context selectors (helper programs), appending
 	 * their [user@]host[:port] output to the target set, before the empty
