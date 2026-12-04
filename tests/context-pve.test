@@ -110,6 +110,51 @@ assert m.matches(G(name="web5"), {"name": "web*"}, False), "name glob *"
 # endpoint falls back to the node and a guest filter selects a hypervisor).
 assert not m.matches(G(node="pve1"), {"name": "*"}, False), "name=* nameless guest"
 assert not m.matches(G(name=""), {"name": "*"}, False), "name=* empty name"
+# selector validation + hints: an unknown KEY and an unknown constrained VALUE
+# (class) must both fail loud -- class is the one whose bad value otherwise
+# mis-routes to guests rather than matching nothing -- and the error suggests
+# the nearest valid token by stem (tags->tag, nodes->node).
+assert m.suggest("tags", m.KEYS) == " (did you mean 'tag'?)", "suggest plural key"
+assert m.suggest("nodes", ("guest", "node")) == " (did you mean 'node'?)", "suggest plural value"
+assert m.suggest("zzz", m.KEYS) == "", "suggest no match"
+def _rejects(sel):
+    try:
+        m.parse_selector(sel)
+        return False
+    except SystemExit:
+        return True
+assert _rejects("x:class=nodes"), "class=nodes must be rejected, not silently guests"
+assert _rejects("x:tags=dns"), "unknown key must be rejected"
+assert not _rejects("x:class=node"), "class=node must parse"
+assert not _rejects("x:tag=dns"), "a valid tag filter must parse"
 PY
+
+# -- a malformed config file fails loud (clean message, never a Python
+#    traceback), and selector validation runs BEFORE the config load.  (if/||
+#    forms keep these compatible with the set -e at the top of this script.) ---
+badcfg=$(mktemp -d)
+mkdir -p "$badcfg/yadsh/context"
+printf 'not valid INI {{{\n' > "$badcfg/yadsh/context/PVE.conf"
+chmod 0600 "$badcfg/yadsh/context/PVE.conf"
+# valid selector, malformed config: must FAIL, with a clean message, no traceback.
+if out=$(printf 'c:class=node\n' | XDG_CONFIG_HOME="$badcfg" python3 "$PVE" nodes 2>&1); then
+	echo "malformed config: expected failure"; printf '%s\n' "$out"; rm -rf "$badcfg"; exit 1
+fi
+# Tie the match to OUR temp file's path: config_paths() reads the fixed system
+# file /etc/yadsh/context/PVE.conf first (XDG_CONFIG_HOME redirects only the
+# USER file), so a malformed system file must not give a false pass -- the
+# error has to name the temp file we wrote.
+printf '%s\n' "$out" | grep -q "malformed config .*$badcfg" || {
+	echo "malformed config: error did not name the temp file (stray /etc config?)"
+	printf '%s\n' "$out"; rm -rf "$badcfg"; exit 1; }
+if printf '%s\n' "$out" | grep -qi 'traceback'; then
+	echo "malformed config: leaked a traceback"; printf '%s\n' "$out"; rm -rf "$badcfg"; exit 1
+fi
+# a bad selector value with the SAME bad config still reports the selector
+# error, proving validation precedes the config load.
+out=$(printf 'c:class=nodes\n' | XDG_CONFIG_HOME="$badcfg" python3 "$PVE" nodes 2>&1) || true
+rm -rf "$badcfg"
+printf '%s\n' "$out" | grep -q 'unknown class' || {
+	echo "ordering: selector not validated before config"; printf '%s\n' "$out"; exit 1; }
 
 echo "context-pve: OK"

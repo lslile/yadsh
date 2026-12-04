@@ -1081,9 +1081,16 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 
 	if (targets.len == 0 && dtargets.len == 0)
 	{
-		print_error("no targets specified "
-		    "(use -n, -N, -a, -d, -D, -A, or set "
-		    "DSH_NODE_LIST/DSH_DEVICE_LIST)\n");
+		if (explicit_sel || explicit_dev)
+			/* A selection WAS given (-n/-N/-a/-d/-D/-A, which
+			 * includes any context: selector) but resolved to no
+			 * hosts; say that, rather than imply none was given. */
+			print_error("no targets: the given selection "
+			    "resolved to zero hosts\n");
+		else
+			print_error("no targets specified "
+			    "(use -n, -N, -a, -d, -D, -A, or set "
+			    "DSH_NODE_LIST/DSH_DEVICE_LIST)\n");
 		exit(1);
 	}
 

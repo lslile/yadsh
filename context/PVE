@@ -98,7 +98,10 @@ def load_config():
     # so we can refuse a secret that sits in a loosely-permissioned file.
     for path in config_paths():
         if os.path.exists(path):
-            cp.read(path)
+            try:
+                cp.read(path)
+            except configparser.Error as e:
+                die("malformed config %s: %s" % (path, e))
             secret_files.append(path)
     return cp, secret_files
 
@@ -211,6 +214,22 @@ def api_get(sect, cluster, token_id, secret, path, fatal=True):
 # Selector parsing and matching
 # ---------------------------------------------------------------------------
 
+def suggest(word, valid):
+    """A ' (did you mean %r?)' hint for the valid token closest to `word` by
+    stem: a plural/singular ('tags' -> 'tag') or one a prefix of the other
+    ('clas' -> 'class', 'nodes' -> 'node').  Empty when nothing is close."""
+    w = word.lower()
+    for v in valid:
+        lv = v.lower()
+        if w == lv:
+            continue
+        if (w == lv + "s" or lv == w + "s"
+                or (len(w) >= 2 and len(lv) >= 2
+                    and (w.startswith(lv) or lv.startswith(w)))):
+            return " (did you mean %r?)" % v
+    return ""
+
+
 def parse_selector(sel):
     """[user@]<cluster>:<k=v>,...  ->  (user_or_None, cluster, {k: v})."""
     user = None
@@ -237,13 +256,16 @@ def parse_selector(sel):
                 k, v = part.split("=", 1)
                 k = k.strip()
                 if k not in KEYS:
-                    die("unknown selector key %r (valid: %s)"
-                        % (k, " ".join(KEYS)))
+                    die("unknown selector key %r (valid: %s)%s"
+                        % (k, " ".join(KEYS), suggest(k, KEYS)))
                 filt[k] = v.strip()
                 if k == "status":
                     status_set = True
             else:
                 filt["tag"] = part            # bare word is a tag
+    if "class" in filt and filt["class"] not in ("guest", "node"):
+        die("unknown class %r (valid: guest, node)%s"
+            % (filt["class"], suggest(filt["class"], ("guest", "node"))))
     filt.setdefault("class", "guest")
     # status=running is the default for guests only; nodes have their own
     # status vocabulary (online/offline), so do not force "running" on them --
@@ -406,13 +428,19 @@ def endpoint(res, is_node, sect, tagmap, sel_user):
 # ---------------------------------------------------------------------------
 
 def op_resolve(selectors):
-    cp, _ = load_config()
-    out_lines = []
+    # Validate every selector FIRST -- before loading the config file or
+    # hitting the network -- so a bad selector key/value fails fast on the
+    # user's own input instead of behind a config-file error, and we never read
+    # credentials only to then reject a typo'd selector.
+    parsed = []
     for sel in selectors:
         sel = sel.strip()
         if not sel or sel.startswith("#"):
             continue
-        sel_user, cluster, filt = parse_selector(sel)
+        parsed.append(parse_selector(sel))
+    cp, _ = load_config()
+    out_lines = []
+    for sel_user, cluster, filt in parsed:
         sect = cluster_section(cp, cluster)
         token_id = sect.get("token_id")
         secret = resolve_secret(cp, cluster, sect)
