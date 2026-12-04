@@ -1,0 +1,50 @@
+dldapsearch -- run one ldapsearch across many LDAP servers
+==========================================================
+
+dldapsearch runs the same ldapsearch(1) query against several LDAP servers and
+prints each server's results in "host: line" form, like dsh, so the output
+pipes straight into dshbak(1):
+
+    dldapsearch ldap1,ldap2,ldap3 -- -b dc=example,dc=com '(uid=jdoe)' | dshbak -c
+
+It drives ldapsearch locally, once per server; it is not a dsh wrapper.  Servers
+are given positionally (comma/space list) and/or from a file (-f, one per line;
+a -f line is one whole server, so a URI containing commas stays intact;
+# comments and blanks ignored).  A server entry containing "://" is used as the
+URI verbatim, so schemes and ports can be mixed: "ldaps://s1,ldap://s2:3389,s3".
+Everything after "--" is passed to ldapsearch unchanged, with -H ldap://<server>
+added per server.
+
+Attribute ordering
+------------------
+
+By default the per-server output is canonicalized: within each entry the
+attributes are sorted (DN kept first) and entries are sorted by DN.  389-ds and
+other servers return attributes in a server-dependent order, which makes
+`dshbak -c` -- a byte-exact coalesce -- false-split replicas that actually hold
+identical data.  Canonicalizing gives every replica the same byte stream, so
+dshbak -c collates them into one block.  The data is unchanged, only ordered.
+
+Pass --raw to pass ldapsearch's output through unchanged, line for line
+(original order, comments and the search-result trailer included), when you want
+it verbatim.
+
+Bind / authentication
+---------------------
+
+Passed through to ldapsearch; no bind method is assumed, so ldapsearch's own
+default applies (SASL/GSSAPI/Kerberos per your config).  Pass -x for an
+anonymous simple bind, or -D/-y/-Y as needed.  The options are identical to
+dldapcheck; see that README or the script header.
+
+See also
+--------
+
+dldapcheck -- instead of printing the data for you to eyeball, it reports an
+automatic verdict: all servers consistent, divergent, or no results.
+
+Requirements
+------------
+
+ldapsearch(1); dshbak(1) to collate the output.  The per-server -t limit is
+enforced by an in-shell watchdog, so no external timeout(1) is needed.

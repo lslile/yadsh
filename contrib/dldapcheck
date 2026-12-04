@@ -1,0 +1,534 @@
+#!/bin/sh
+#
+#  Copyright (c) 2005-2026, Larry Lile <lile@users.sourceforge.net>
+#  All rights reserved.
+#
+#  Redistribution and use in source and binary forms, with or without
+#  modification, are permitted provided that the following conditions
+#  are met:
+#  1. Redistributions of source code must retain the above copyright
+#     notice unmodified, this list of conditions, and the following
+#     disclaimer.
+#  2. Redistributions in binary form must reproduce the above copyright
+#     notice, this list of conditions and the following disclaimer in the
+#     documentation and/or other materials provided with the distribution.
+#
+#  THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+#  ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+#  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+#  ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+#  FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+#  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+#  OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+#  HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+#  LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+#  OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+#  SUCH DAMAGE.
+#
+# dldapcheck -- check that several LDAP servers return the SAME answer to one
+# query, to find replication drift.  It runs the same ldapsearch(1) query
+# against every server in parallel, compares the results ignoring attribute and
+# entry ordering (which differs harmlessly between replicas), and prints a
+# verdict:
+#
+#     CONSISTENT   every server returned identical data (with the entry count)
+#     NO RESULTS   every server returned no entries (e.g. a mistyped attribute
+#                  or filter -- all agree on "nothing", which is easy to mistake
+#                  for agreement on data)
+#     DIVERGENT    servers disagree; each divergent server is shown as a diff
+#                  against a reference, as "DN<TAB>attribute" lines
+#
+# To SEE the data itself, use dldapsearch (and dshbak); dldapcheck reports only
+# the verdict (and drift diffs).
+#
+#     dldapcheck ldap1,ldap2,ldap3 -- -b dc=example,dc=com '(uid=jdoe)'
+#     dldapcheck -f replicas.txt   -- -b dc=example,dc=com '(objectClass=*)'
+#
+# Servers are given positionally (comma/space list) and/or via -f (one per line;
+# # comments and blanks ignored).  A -f line is one whole server (so a URI
+# containing commas stays intact); a positional list is split on commas/spaces.
+# An entry containing "://" is a verbatim URI,
+# so schemes/ports can be mixed.  Everything after "--" is passed to ldapsearch
+# unchanged, with -H ldap://<server> added per server.
+#
+# Bind / authentication (passed through; NO default assumed -- ldapsearch's own
+# default bind applies, which on a Kerberos/SASL setup is GSSAPI, not anonymous):
+#   -x                      anonymous simple bind (pass it yourself)
+#   -D <dn> -w <pass>       simple bind (-w exposes the password to ps(1))
+#   -D <dn> -y <file>       simple bind, password from a file (preferred)
+#   -D <dn> -W              simple bind, prompt -- but prompts once PER server
+#                           under parallelism, so prefer -y here
+#   -Y <mech> [-U/-X/-R/-O] SASL bind (e.g. -Y GSSAPI for Kerberos)
+# All servers share one query and one set of credentials (they are replicas).
+#
+# Comparison omits nothing you request.  Operational attributes differ by design
+# between replicas (entryCSN, modifyTimestamp, contextCSN, ...) and are returned
+# only if you ask for them, so a default query compares user data.
+#
+# Exit status: 0 if every server was reached and all agree (including all-empty),
+# 1 on drift or if a server could not be queried, 2 on a usage error.
+# Needs ldapsearch(1); the per-server time limit is enforced in-shell.
+
+prog=${0##*/}
+
+usage() {
+	cat >&2 <<EOF
+usage: ${prog} [-f serverfile] [-t seconds] [server,server,...] -- <ldapsearch args ...>
+
+  -f serverfile  file of servers, one per line (# comments/blanks ignored)
+  -t seconds     per-server time limit in seconds (default: 30; 0 disables)
+  -h             this help
+
+  server list    comma/space-separated LDAP servers (host, host:port, or a full
+                 ldap(s):// URI); may be given positionally and/or via -f.
+
+Everything after "--" is passed to ldapsearch for every server, with
+-H ldap://<server> added.  No bind method is assumed (ldapsearch's own default
+applies); pass -x for anonymous or -D/-y/-Y as needed -- see the script header.
+EOF
+}
+
+serverfile=""
+timo=30
+poslist=""
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	-h|--help)	usage; exit 0 ;;
+	-f)		[ $# -ge 2 ] || { echo "${prog}: -f requires a file" >&2; exit 2; }
+			serverfile=$2; shift 2 ;;
+	-t)		[ $# -ge 2 ] || { echo "${prog}: -t requires a number" >&2; exit 2; }
+			timo=$2; shift 2 ;;
+	--)		shift; break ;;
+	-*)		echo "${prog}: unknown option: $1" >&2; usage; exit 2 ;;
+	*)		poslist="${poslist} $1"; shift ;;
+	esac
+done
+
+case ${timo} in
+''|*[!0-9]*)	echo "${prog}: -t wants a non-negative integer, not '${timo}'" >&2; exit 2 ;;
+esac
+
+if [ -n "${serverfile}" ] && [ ! -r "${serverfile}" ]; then
+	echo "${prog}: cannot read server file: ${serverfile}" >&2
+	exit 2
+fi
+
+if [ $# -eq 0 ]; then
+	echo "${prog}: no ldapsearch arguments given (expected after '--')" >&2
+	usage; exit 2
+fi
+
+command -v ldapsearch >/dev/null 2>&1 || {
+	echo "${prog}: ldapsearch(1) not found on PATH" >&2; exit 2; }
+
+# The per-server time limit (${timo} seconds; 0 disables) is enforced by an
+# in-shell watchdog in the fan-out below, so no external timeout(1) is needed.
+
+# One overridable default: -LLL for clean, comparable LDIF, unless a -L form is
+# already present.  Authentication is NOT assumed: dldapcheck does not add -x,
+# so ldapsearch's own default bind applies (SASL/GSSAPI/Kerberos per your
+# ldap.conf and credentials).  Pass -x yourself for an anonymous simple bind,
+# or -D/-y/-Y etc. for another method.
+has_ldif=0
+for a in "$@"; do
+	case ${a} in
+	-L|-LL|-LLL)	has_ldif=1 ;;
+	esac
+done
+# shellcheck disable=SC2086
+[ ${has_ldif} -eq 0 ] && set -- -LLL "$@"
+
+tmp=`mktemp -d "${TMPDIR:-/tmp}/dldapcheck.XXXXXX"` || {
+	echo "${prog}: cannot create a temporary directory" >&2; exit 2; }
+pids=""
+# On any exit (including a fatal die_io or a signal), stop outstanding children
+# before removing their work dir.  pids holds only children still running (each
+# is dropped as it is waited), so on a normal finish set -- expands to nothing
+# and this kills nobody.  TERM first, a brief grace, then KILL any that ignore
+# TERM, so cleanup can never hang on a child that refuses to die (e.g. a query
+# with no -t timeout).  set -- is local to this function (POSIX), so it does not
+# disturb the script's own "$@".
+cleanup() {
+	# Don't let a second INT/TERM/HUP during the grace period abort us before
+	# the KILL and rm -- cleanup must run to completion once entered.
+	trap '' INT TERM HUP
+	set -- ${pids}
+	if [ $# -gt 0 ]; then
+		kill "$@" 2>/dev/null
+		sleep 1
+		kill -KILL "$@" 2>/dev/null
+	fi
+	wait 2>/dev/null
+	rm -rf "${tmp}"
+}
+trap 'cleanup' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# Any failure writing a work file (e.g. a full disk) makes the whole run
+# untrustworthy, so stop immediately rather than risk a wrong verdict.
+die_io() { echo "${prog}: temporary-file write failed (out of disk space?)" >&2; exit 1; }
+
+# Server list: read the file in a separately checked step (so a read failure is
+# not masked by the rest of the pipeline), strip # comments, split on
+# commas/spaces/tabs, drop blanks, keep first-seen order.
+filelist=""
+if [ -n "${serverfile}" ]; then
+	# Redirect the file in (not as a sed argument) so a name starting with '-'
+	# is not taken as an option.
+	filelist=`sed -e 's/#.*//' < "${serverfile}"` || {
+		echo "${prog}: failed to read server file: ${serverfile}" >&2; exit 2; }
+fi
+printf '%s\n' "${filelist}" > "${tmp}/sf" || { echo "${prog}: internal error" >&2; exit 2; }
+printf '%s\n' "${poslist}"  > "${tmp}/sp" || { echo "${prog}: internal error" >&2; exit 2; }
+# A server-FILE line is one whole server token (so a URI containing commas stays
+# intact); a POSITIONAL list is split on commas/spaces/tabs.  First-seen dedup.
+awk '
+	FNR == NR {
+		line = $0; sub(/\r$/, "", line); sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
+		if (line == "") next
+		if (line ~ /[ \t]/) { printf "%s: invalid server (embedded whitespace): %s\n", prog, line > "/dev/stderr"; exit 2 }
+		if (!seen[line]++) print line
+		next
+	}
+	{ n = split($0, a, /[, \t]+/); for (i = 1; i <= n; i++) if (a[i] != "" && !seen[a[i]]++) print a[i] }
+' prog="${prog}" "${tmp}/sf" "${tmp}/sp" > "${tmp}/servers" || { echo "${prog}: failed to build the server list" >&2; exit 2; }
+
+nservers=`wc -l < "${tmp}/servers"` || die_io
+case ${nservers} in ''|*[!0-9]*) die_io ;; esac
+if [ "${nservers}" -eq 0 ]; then
+	echo "${prog}: no servers given (positionally or via -f)" >&2
+	usage; exit 2
+fi
+
+# Unfold LDIF continuation lines (a line beginning with one space continues the
+# previous one), drop comments and blank lines, and drop ONLY the "version: N"
+# LDIF header that -L emits before the first entry.  Everything else -- entries
+# AND any referral ("ref:") lines -- is kept, so real results are never erased;
+# a "version" attribute inside an entry (after a DN) is also kept.
+unfold_clean() {
+	# Single awk (no pipeline) so its exit status is not masked: unfold, then
+	# emit each logical line except comments, blanks, and the pre-entry
+	# "version:" LDIF header; referral and entry lines are kept.
+	awk '
+		function emit(line) {
+			if (line ~ /^#/) return
+			if (line ~ /^[ \t]*$/) return
+			if (line ~ /^[Dd][Nn]:/) { seen = 1 }
+			else if (seen == 0 && tolower(line) ~ /^version:/) { return }
+			print line
+		}
+		NR == 1 { buf = $0; have = 1; next }
+		/^ / { buf = buf substr($0, 2); next }
+		{ emit(buf); buf = $0; have = 1 }
+		END { if (have) emit(buf) }
+	' "$1"
+}
+
+# Canonicalize already-unfolded LDIF ($1) to "DN<TAB>line", sorted, the DN line
+# first within each entry.  Each line is tagged with its entry's DN so that an
+# attribute stays bound to its DN across the sort (a plain global sort would let
+# two directories with the same SET of lines but different DN<->attribute
+# pairings compare equal).  The final awk rebuilds the line from fields 3.. so a
+# literal TAB inside an attribute value is preserved -- a naive "$3" would
+# truncate it and let two different values compare equal.
+# canonicalize INPUT TMPPREFIX -> writes "DN<TAB>line" to stdout; returns
+# non-zero if any stage fails (each stage goes through a temp file so no
+# pipeline masks a failure -- a checker must know its processing succeeded).
+# The DN grouping key (field 1) is escaped injectively (backslash first, then
+# TAB) so a TAB in a DN cannot split the key or merge entries (a TAB is a LDIF
+# SAFE-CHAR, so it can appear unencoded); the original line is kept in field 3+.
+canonicalize() {
+	# Every non-DN line (attributes, and any referral "ref:" line) is tagged with
+	# the current entry's DN, so an in-entry attribute stays bound to its DN.  A
+	# standalone referral thus attaches to the preceding entry; at worst that is
+	# an order-dependent false DIVERGENT -- the safe direction for a checker.
+	awk '
+		/^[Dd][Nn]:/ { dn=$0; gsub(/\\/, "\\\\", dn); gsub(/\t/, "\\t", dn); print dn "\t0\t" $0; next }
+		{ print dn "\t1\t" $0 }
+	' "$1" > "$2.tag" || return 1
+	LC_ALL=C sort "$2.tag" > "$2.srt" || return 1
+	awk -F'\t' '{ line=$3; for (k=4;k<=NF;k++) line=line "\t" $k; print $1 "\t" line }' "$2.srt" || return 1
+}
+
+# Strongest available content hash (a checker must not confuse different data).
+if command -v sha256sum >/dev/null 2>&1; then hashcmd="sha256sum"
+elif command -v sha1sum >/dev/null 2>&1; then hashcmd="sha1sum"
+else hashcmd="cksum"; fi
+
+# Fan out: one ldapsearch per server, in parallel.  Each query runs as a DIRECT
+# child of its own subshell (the recorded pid), so this script's teardown can
+# reach ldapsearch itself: on TERM the subshell's trap KILLs the query -- which
+# beats a client that ignores TERM -- whereas an external timeout(1) wrapper
+# would leave ldapsearch an unkillable grandchild.  An in-shell watchdog (not
+# timeout(1)) enforces the per-server limit.  Exit status is collected per child
+# with `wait`.  (ldapsearch does not fork, so KILLing the query process is
+# enough; a query command that spawns its own long-lived children is out of
+# scope -- that would need a process group, which is not portable here.)
+i=0
+while IFS= read -r srv; do
+	i=$((i + 1))
+	printf '%s\n' "${srv}" > "${tmp}/${i}.srv" || die_io
+	case ${srv} in
+	*://*)	uri=${srv} ;;
+	*)	uri="ldap://${srv}" ;;
+	esac
+	(
+		# ldapsearch's own stdout/stderr go straight to the result files; the
+		# subshell's own descriptors go to /dev/null, so the shell's async
+		# "Killed"/"Terminated" job notice for the backgrounded query lands in
+		# neither result file (it would otherwise be emitted as server output).
+		ldapsearch -H "${uri}" "$@" > "${tmp}/${i}.out" 2> "${tmp}/${i}.err" &
+		qpid=$!
+		wpid=
+		if [ "${timo}" -gt 0 ]; then
+			# Watchdog: after ${timo}s, record that the deadline expired (a
+			# flag file, so a query that catches TERM and exits 0 is still
+			# scored as a failure, never a false "success"), then stop the
+			# query -- TERM, a 2s grace, then an uncatchable KILL.  Its sleeps
+			# run in the background under a trap, so cancelling the watchdog
+			# (query finished first) also kills the current sleep -- no leaked
+			# sleep.  Its output is /dev/null, so it holds none of the query's
+			# descriptors (a leftover must never keep a reader waiting on EOF).
+			# It only ever signals qpid while qpid is still running: on the
+			# normal path the parent cancels it (via the TERM trap below)
+			# before it fires, and the KILL after the grace is reached only
+			# while the query is ignoring TERM (so the parent's wait, hence any
+			# reap, has not returned).  Each signal is also guarded by kill -0.
+			# The only residual window is a query that exits in the very same
+			# instant as its deadline AND whose PID is recycled before the
+			# guard+signal -- microseconds wide, and accepted.
+			(
+				trap 'kill "${sp}" 2>/dev/null; exit 0' TERM INT HUP
+				sleep "${timo}" & sp=$!
+				wait "${sp}" 2>/dev/null
+				# `true >`, not `: >`: a redirection error on the special
+				# built-in `:` is FATAL in POSIX mode (/bin/sh), which would
+				# abort this watchdog before it could stop the query.  `true`
+				# is a regular built-in, so a failed redirection is non-fatal
+				# and simply selects the else branch below.
+				if true > "${tmp}/${i}.timedout" 2>/dev/null; then
+					# Timeout recorded: graceful TERM, brief grace, then force.
+					# kill -0 first, so a query that has just exited (its PID
+					# possibly already recycled) is not signalled.
+					kill -0 "${qpid}" 2>/dev/null && kill -TERM "${qpid}" 2>/dev/null
+					sleep 2 & sp=$!
+					wait "${sp}" 2>/dev/null
+					kill -0 "${qpid}" 2>/dev/null && kill -KILL "${qpid}" 2>/dev/null
+				else
+					# Could not record the timeout; KILL outright so the query
+					# cannot catch a signal, exit 0, and be mistaken for a
+					# success (an uncatchable KILL forces a non-zero status).
+					kill -0 "${qpid}" 2>/dev/null && kill -KILL "${qpid}" 2>/dev/null
+				fi
+			) >/dev/null 2>&1 &
+			wpid=$!
+		fi
+		# Teardown: force the query down (KILL beats a TERM-ignoring client),
+		# stop the watchdog, and report a killed status (143).
+		trap 'kill -KILL "${qpid}" 2>/dev/null; [ -n "${wpid}" ] && kill "${wpid}" 2>/dev/null; exit 143' TERM INT HUP
+		wait "${qpid}"; qst=$?
+		if [ -n "${wpid}" ]; then kill "${wpid}" 2>/dev/null; wait "${wpid}" 2>/dev/null; fi
+		# A watchdog-enforced timeout is a failure regardless of the query's
+		# own exit status.
+		[ -f "${tmp}/${i}.timedout" ] && qst=124
+		exit "${qst}"
+	) >/dev/null 2>&1 &
+	eval "pid_${i}=$!"
+	pids="${pids} $!"
+done < "${tmp}/servers" || die_io	# a failed open of the list must not pass silently
+
+j=0
+while [ ${j} -lt ${i} ]; do
+	j=$((j + 1))
+	eval "p=\$pid_${j}"
+	wait "${p}"; _rc=$?
+	# Drop the reaped PID from the kill-list so cleanup never signals a finished
+	# (possibly OS-recycled) PID -- pids stays "children still running".
+	pids=`printf '%s' " ${pids} " | sed "s/ ${p} / /"`
+	echo "${_rc}" > "${tmp}/${j}.rc" || die_io
+done
+
+# Collect: hash each reached server's canonical output; count entries; guard
+# against a (pathological) duplicate DN, which the DN-grouping would merge.
+# `true >`, not `: >`: a failed redirection on the special built-in `:` is fatal
+# in POSIX mode and would bypass die_io; `true` is a regular built-in (non-fatal).
+true > "${tmp}/hashes" || die_io	# "hash<TAB>index"
+true > "${tmp}/errors" || die_io	# "index<TAB>reason"
+nok=0
+maxentries=0
+j=0
+while [ ${j} -lt ${i} ]; do
+	j=$((j + 1))
+	rc=`cat "${tmp}/${j}.rc" 2>/dev/null || echo 255`
+	if [ "${rc}" != "0" ]; then
+		printf '%s\tquery failed (rc=%s)\n' "${j}" "${rc}" >> "${tmp}/errors" || die_io
+		continue
+	fi
+	# Unfold first (checking its status), so the duplicate-DN check sees complete
+	# DN lines and a failed unfold is caught rather than read as an empty result.
+	if ! unfold_clean "${tmp}/${j}.out" > "${tmp}/${j}.unf"; then
+		printf '%s\tunfold failed\n' "${j}" >> "${tmp}/errors" || die_io
+		continue
+	fi
+	# dldapcheck compares ENTRIES.  A referral ("ref:") -- whether a standalone
+	# search reference or a referral-object attribute -- cannot be compared
+	# unambiguously here, so refuse the result rather than risk a wrong verdict.
+	grep -q '^[Rr][Ee][Ff]:' "${tmp}/${j}.unf"; _grc=$?
+	if [ "${_grc}" -eq 0 ]; then
+		printf '%s\tresult contains a referral (ref:); not compared\n' "${j}" >> "${tmp}/errors" || die_io
+		continue
+	elif [ "${_grc}" -gt 1 ]; then
+		printf '%s\treferral check failed\n' "${j}" >> "${tmp}/errors" || die_io
+		continue
+	fi
+	# One checkable awk pass over the unfolded result: count DN lines, referral
+	# lines and attribute-value lines, and flag a duplicate DN -- no masked
+	# grep/sort pipeline, and referrals are not counted as attribute values.
+	stats=`awk '
+		/^[Dd][Nn]:/ { nd++; if (seen[$0]++) dup=1; next }
+		{ na++ }
+		END { printf "%d %d %d\n", nd+0, na+0, dup+0 }
+	' "${tmp}/${j}.unf"` || {
+		printf '%s\tresult scan failed\n' "${j}" >> "${tmp}/errors" || die_io; continue; }
+	ndn=${stats%% *};  stats=${stats#* }
+	nattr=${stats%% *}
+	dup=${stats##* }
+	rawdn=`grep -c '^[Dd][Nn]:' "${tmp}/${j}.out"`; rawdn=${rawdn:-0}
+	# Belt-and-suspenders: a result that had DN lines must not unfold to none.
+	if [ "${rawdn}" -gt 0 ] && [ "${ndn}" -eq 0 ]; then
+		printf '%s\tunfold produced no entries\n' "${j}" >> "${tmp}/errors" || die_io
+		continue
+	fi
+	if [ "${dup}" -eq 1 ]; then
+		printf '%s\tduplicate DN in result\n' "${j}" >> "${tmp}/errors" || die_io
+		continue
+	fi
+	# Canonicalize with per-stage status checks (via the .c temp prefix); a
+	# failure is an error, never a silently empty "consistent" result.
+	if ! canonicalize "${tmp}/${j}.unf" "${tmp}/${j}.c" > "${tmp}/${j}.norm"; then
+		printf '%s\tcanonicalization failed\n' "${j}" >> "${tmp}/errors" || die_io
+		continue
+	fi
+	# Canonicalization only reorders, so it must preserve the line count.
+	nin=`wc -l < "${tmp}/${j}.unf"` || die_io
+	nout=`wc -l < "${tmp}/${j}.norm"` || die_io
+	case ${nin} in ''|*[!0-9]*) die_io ;; esac
+	case ${nout} in ''|*[!0-9]*) die_io ;; esac
+	if [ "${nin}" != "${nout}" ]; then
+		printf '%s\tcanonicalization size mismatch\n' "${j}" >> "${tmp}/errors" || die_io
+		continue
+	fi
+	# Keep the hash command's whole output as the key (for cksum this retains the
+	# length field); do not run it through a pipeline that would mask a failure.
+	h=`${hashcmd} < "${tmp}/${j}.norm"` || {
+		printf '%s\thash failed\n' "${j}" >> "${tmp}/errors" || die_io; continue; }
+	if [ -z "${h}" ]; then
+		printf '%s\thash empty\n' "${j}" >> "${tmp}/errors" || die_io; continue
+	fi
+	printf '%s\t%s\n' "${h}" "${j}" >> "${tmp}/hashes" || die_io
+	nok=$((nok + 1))
+	echo "${nattr}" > "${tmp}/${j}.nattr" || die_io	# attribute-value lines
+	[ "${ndn}" -gt "${maxentries}" ] && maxentries=${ndn}
+done
+
+srv_of() { cat "${tmp}/$1.srv"; }
+names() { _n=""; for _x in "$@"; do _n="${_n} `srv_of ${_x}`"; done; printf '%s' "${_n# }"; }
+nwords() { set -- $1; echo $#; }
+
+nerr=`wc -l < "${tmp}/errors"` || die_io
+case ${nerr} in ''|*[!0-9]*) die_io ;; esac
+
+# One checked awk over the hashes file (no sort|cut|wc pipeline to mask a
+# failure): the number of distinct hashes (ngroups) and the reference hash =
+# the most common hash, ties broken by first-seen (smallest server index).
+ngroups=0
+refhash=""
+if [ ${nok} -gt 0 ]; then
+	# awk writes ngroups on line 1 and the reference hash (which may contain
+	# spaces) on line 2, to a file whose write we check -- no masked pipeline.
+	awk -F'\t' '
+		{ c[$1]++; if (!($1 in first) || $2 < first[$1]) first[$1] = $2 }
+		END {
+			ng = 0; best = ""; bc = -1; bf = -1
+			for (h in c) {
+				ng++
+				if (c[h] > bc || (c[h] == bc && first[h] < bf)) { bc = c[h]; bf = first[h]; best = h }
+			}
+			print ng
+			print best
+		}
+	' "${tmp}/hashes" > "${tmp}/gr" || { echo "${prog}: internal error scanning results" >&2; exit 1; }
+	ngroups=`sed -n 1p "${tmp}/gr"` || die_io
+	refhash=`sed -n 2p "${tmp}/gr"` || die_io
+	case ${ngroups} in
+	''|*[!0-9]*)	echo "${prog}: internal error reading the group count" >&2; exit 1 ;;
+	esac
+	[ -n "${refhash}" ] || { echo "${prog}: internal error reading the reference hash" >&2; exit 1; }
+fi
+
+consistent=""
+divergent=""
+tab=`printf '\t'`
+while IFS="${tab}" read -r h idx; do
+	if [ "${h}" = "${refhash}" ]; then consistent="${consistent} ${idx}"
+	else divergent="${divergent} ${idx}"; fi
+done < "${tmp}/hashes" || die_io
+
+# Reference server (first of the majority group); used for the verdict and diff.
+refidx=`set -- ${consistent}; echo $1`
+
+# Verdict.  Every write to stdout is checked (wfail) so a failed write -- a full
+# disk, a closed pipe -- becomes a non-zero exit, never a silent exit 0.  out()
+# writes one line and records a write failure WITHOUT aborting, so the rest of
+# the report is still attempted and the final status still reflects the failure.
+wfail=0
+out() { printf '%s\n' "$1" || wfail=1; }
+out "${prog}: ${nservers} server(s): ${nok} reached, ${nerr} error(s)"
+if [ ${nok} -eq 0 ]; then
+	:
+elif [ "${ngroups}" -gt 1 ]; then
+	out "DIVERGENT: `nwords \"${consistent}\"` agree, `nwords \"${divergent}\"` differ"
+	out "  reference (`nwords \"${consistent}\"`): `names ${consistent}`"
+	out "  divergent (`nwords \"${divergent}\"`): `names ${divergent}`"
+elif [ "${maxentries}" -eq 0 ]; then
+	out "NO RESULTS: all ${nok} reached server(s) returned no entries -- `names ${consistent}`"
+else
+	refattr=`cat "${tmp}/${refidx}.nattr"` || die_io
+	case ${refattr} in ''|*[!0-9]*) die_io ;; esac
+	out "CONSISTENT: all ${nok} reached server(s) returned the same ${maxentries} entry/entries, ${refattr} attribute value(s) -- `names ${consistent}`"
+	[ "${refattr}" -eq 0 ] && out "  (the entries have NO attribute values -- the requested attribute(s) may not exist on these entries)"
+fi
+[ "${nerr}" -gt 0 ] && [ "${ngroups}" -le 1 ] && out "  (incomplete: ${nerr} server(s) could not be queried -- see errors below)"
+
+if [ "${nerr}" -gt 0 ]; then
+	out "errors:"
+	while IFS="${tab}" read -r idx reason; do
+		msg=`grep -v '^[[:space:]]*$' "${tmp}/${idx}.err" 2>/dev/null | head -1`
+		printf '  %s: %s %s\n' "`srv_of ${idx}`" "${reason}" "${msg}" || wfail=1
+	done < "${tmp}/errors" || die_io
+fi
+
+# Drift detail: each divergent server vs a reference, as DN-tagged LDIF.
+if [ "${ngroups:-0}" -gt 1 ]; then
+	refname=`srv_of ${refidx}`
+	for idx in ${divergent}; do
+		out ""
+		out "--- drift: `srv_of ${idx}` vs ${refname} (DN<TAB>attribute) ---"
+		diff -u --label "${refname}" --label "`srv_of ${idx}`" \
+			"${tmp}/${refidx}.norm" "${tmp}/${idx}.norm"
+		# diff: 0 = identical (not expected here), 1 = differences, >1 = error
+		# -- which includes a failed write to our stdout, so it sets wfail.
+		ds=$?; [ ${ds} -gt 1 ] && { echo "  (unable to produce the drift diff for `srv_of ${idx}`)" >&2; wfail=1; }
+	done
+fi
+
+# A failed write to stdout is a failure regardless of the verdict.
+[ "${wfail}" -eq 1 ] && exit 1
+
+[ "${nerr}" -gt 0 ] && exit 1
+[ ${nok} -eq 0 ] && exit 1
+[ "${ngroups}" -gt 1 ] && exit 1
+exit 0

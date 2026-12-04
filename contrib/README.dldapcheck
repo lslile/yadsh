@@ -1,0 +1,64 @@
+dldapcheck -- LDAP replication-consistency check
+=================================================
+
+dldapcheck checks that several LDAP servers return the SAME answer to one query,
+to find replication drift.  It runs the same ldapsearch(1) query against every
+server in parallel, compares the results IGNORING attribute and entry ordering
+(which differs harmlessly between replicas), and prints a verdict:
+
+    CONSISTENT   every server returned identical data (with the entry count)
+    NO RESULTS   every server returned no entries -- e.g. a mistyped attribute
+                 or filter.  All servers "agree on nothing", which is easy to
+                 mistake for agreeing on data, so it is called out separately.
+    DIVERGENT    servers disagree; each divergent server is shown as a unified
+                 diff against a reference, as "DN<TAB>attribute" lines
+
+    dldapcheck ldap1,ldap2,ldap3 -- -b dc=example,dc=com '(uid=jdoe)'
+    dldapcheck -f replicas.txt   -- -b dc=example,dc=com '(objectClass=*)'
+
+dldapcheck reports only the verdict (and drift diffs).  To SEE the data itself,
+use dldapsearch (piped into dshbak).
+
+This is the order-insensitive counterpart to `dldapsearch | dshbak -c`: dshbak's
+coalesce is byte-exact, so it false-splits replicas that differ only in
+attribute order; dldapcheck normalizes that away and only reports a real
+difference.
+
+Servers and pass-through
+------------------------
+
+A -f file line is one whole server (so a URI containing commas stays intact); a
+positional list is split on commas/spaces.  Servers are given positionally
+(comma/space list) and/or via -f (one per line,
+# comments and blanks ignored); an entry containing "://" is a verbatim URI.
+Everything after "--" is passed to ldapsearch unchanged, with -H ldap://<server>
+added per server.
+
+Bind / authentication (passed through; NO default is assumed -- ldapsearch's
+own default bind applies, which on a Kerberos/SASL setup is GSSAPI, not
+anonymous):
+
+    -x                      anonymous simple bind (pass it yourself)
+    -D <dn> -w <pass>       simple bind (NOTE: -w exposes the password to ps(1))
+    -D <dn> -y <file>       simple bind, password from a file (preferred)
+    -D <dn> -W              simple bind, prompt -- but prompts once PER server
+                            under parallelism, so prefer -y here
+    -Y <mech> [-U/-X/-R/-O] SASL bind (e.g. -Y GSSAPI for Kerberos)
+
+All servers share one query and one set of credentials (they are replicas).
+Operational attributes differ by design between replicas (entryCSN,
+modifyTimestamp, contextCSN, ...) and are returned only if you request them, so
+a default query compares user data.
+
+Exit status
+-----------
+
+    0   every server was reached and all agree (including all-empty)
+    1   drift was found, or a server could not be queried
+    2   usage error
+
+Requirements
+------------
+
+ldapsearch(1); GNU diff for the labelled drift diff.  The per-server -t limit is
+enforced by an in-shell watchdog, so no external timeout(1) is needed.
