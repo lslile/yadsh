@@ -42,6 +42,12 @@
 #     DSH_SYNTAX     option(s) requesting a Bourne-ish remote syntax
 #                    (pssp: "-t sh"; dsm/csm: "-S ksh") -- splice UNQUOTED
 #     DSH_WCOLL_OPT  the working-collective flag (pssp: "-w"; dsm/csm: "-n")
+#     DSH_NO_LOCALE  option(s) that suppress the dialect's automatic locale
+#                    export (dsm/csm: "-L"; pssp: "", it exports no locale) --
+#                    needed when the remote command is not a shell (e.g. a
+#                    wrapper that runs ipmitool), so the "LANG=...; export LANG"
+#                    prefix does not get prepended to its argument list.  Splice
+#                    UNQUOTED.
 #
 # and defines helper functions that set the right dialect-specific env var:
 #
@@ -75,10 +81,12 @@ dsh_personality_detect() {
 	pssp)
 		DSH_SYNTAX="-t sh"
 		DSH_WCOLL_OPT="-w"
+		DSH_NO_LOCALE=""
 		;;
 	dsm|csm)
 		DSH_SYNTAX="-S ksh"
 		DSH_WCOLL_OPT="-n"
+		DSH_NO_LOCALE="-L"
 		;;
 	*)
 		echo "${0##*/}: cannot determine dsh personality from '${DSH_BIN} -V'" >&2

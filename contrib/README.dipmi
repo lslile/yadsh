@@ -1,17 +1,47 @@
 Introduction
 ============
 
-dipmi is a tool for running ipmitool against many ipmi controlled
-machines in parallel.
+dipmi runs ipmitool(1) against many IPMI-controlled machines in parallel.  It
+uses dsh's target fan-out with ipmitool as the "remote shell", so dsh resolves
+the collective and, per target, runs:
 
-dipmi was written as much as an example of how to leverage the
-capabilities of dsh as a necessity of controlling hundreds of
-ipmi capable machines.
+    ipmitool -H <target> -E -I <interface> -U <user> <ipmitool command...>
+
+for example:
+
+    dipmi -w bmc1,bmc2,bmc3 chassis power status
+    dipmi -l operator -I lanplus -w bmc1,bmc2 sdr
+
+It adapts to whichever yadsh dsh dialect (pssp/dsm/csm) is installed, via
+contrib/dsh-personality.sh: -w names the working collective (translated to the
+dialect's own node-selection flag) and ipmitool is selected as the remote
+command in the dialect-correct way.
+
+Targets must be bare BMC hostnames or IPv4 addresses; a "user@host" target form
+is not supported (on dsm/csm the engine would insert an "-l user" option that
+ipmitool misreads) -- use -l for the BMC user instead.  IPv6 literals are also
+unreliable (the dialect reads a colon as a context or port separator), so use a
+hostname for an IPv6 BMC.
+
+Password
+--------
+
+The BMC password is read from the IPMI_PASSWORD environment variable when
+non-empty, otherwise prompted for on the controlling terminal, and handed to
+ipmitool with -E -- so it never lands on the command line, in ps(1) or in
+shell history.  All targets share the one password.  -I defaults to lanplus
+(IPMI 2.0 RMCP+), over which the password exchange is encrypted; prefer it to
+the older lan (IPMI 1.5) interface for password operations.
+
+Requirements
+------------
+
+Modern upstream ipmitool(1) (the -E / IPMI_PASSWORD support it provides).
 
 Copyright Notice
 ================
 
-  Copyright (c) 2005-2024, Larry Lile <lile@users.sourceforge.net>
+  Copyright (c) 2005-2026, Larry Lile <lile@users.sourceforge.net>
   All rights reserved.
 
   Redistribution and use in source and binary forms, with or without
