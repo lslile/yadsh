@@ -16,6 +16,32 @@ run_dsh() {
 # Usage exits cleanly.
 "$DSH" -h >/dev/null
 
+# -V reports the dialect in the uniform "dsh.<dialect> (yadsh) <version>" form
+# (a yadsh extension for PSSP; wrappers parse the leading token to detect the
+# personality).
+"$DSH" -V 2>&1 | grep -q '^dsh\.pssp (yadsh) ' || {
+	echo "-V: expected 'dsh.pssp (yadsh) ...'"; "$DSH" -V; exit 1; }
+
+# -V (and -h) must work even with a malformed environment, so a wrapper can
+# detect the dialect regardless of the caller's DSH_* settings: the option loop
+# runs before the environment is validated.
+RCMD_PGM=bogus DSH_TIMEOUT=abc "$DSH" -V 2>&1 | grep -q '^dsh\.pssp (yadsh) ' || {
+	echo "-V: should report the version even with a bad environment"; exit 1; }
+
+# Standard getopt handling (no special-casing): a bundled -qV still reports, even
+# with a bad environment.
+RCMD_PGM=bogus "$DSH" -qV 2>&1 | grep -q '^dsh\.pssp (yadsh) ' || {
+	echo "-qV: bundled version flag should report the version"; exit 1; }
+
+# A -V that is the ARGUMENT of an option (-w -V) is that option's value, and
+# getopt rejects an invalid or mis-valued option in argv order -- none of these
+# should print the version, because getopt reaches the error before -V.
+for bad in "-w -V" "-zV" "-t bogus -V" "-dD -V"; do
+	if $DSH $bad true 2>&1 | grep -q 'yadsh)'; then
+		echo "'$bad': getopt should handle this before -V, no version"; exit 1
+	fi
+done
+
 # Fan-out: each "host" runs `echo ok` locally; dsh tags one line per host.
 out=$(run_dsh echo ok)
 n=$(printf '%s\n' "$out" | grep -c ': ok$')

@@ -35,7 +35,7 @@
 .Op Fl q
 .Pp
 .Nm
-.Op Fl h
+.Op Fl h | Fl V
 .Pp
 .Nm
 .Op Fl i
@@ -150,6 +150,16 @@ option or the
 environment variable.
 .It Fl h
 Displays the usage information.
+.It Fl V
+Prints the version, as
+.Ql dsh.pssp (yadsh) Ar version .
+The leading
+.Ql dsh.pssp
+token identifies the dialect, so a wrapper script can detect which personality it
+is driving.  This is a yadsh extension; the IBM PSSP
+.Nm
+has no
+.Fl V .
 .It Fl i
 When set
 .Nm

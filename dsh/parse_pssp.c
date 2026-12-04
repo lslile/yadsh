@@ -85,77 +85,9 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		set_debug(1);
 	debug_msg("DSH_DEBUG\n");
 
-	/* Defaults the environment and options then override. */
+	/* Defaults; the environment and options override below. */
 	inv->fanout = 64;
 	inv->timeout = TIMEOUT;
-
-	rcmd_pgm = (envp = getenv("RCMD_PGM")) ? envp : "rsh";
-	if (!strcmp(rcmd_pgm, "rsh"))
-		dsh_remote_cmd = (envp = getenv("DSH_REMOTE_CMD")) ? envp : RSH_DFLT;
-	else if (!strcmp(rcmd_pgm, "secrshell"))
-		dsh_remote_cmd = (envp = getenv("DSH_REMOTE_CMD")) ? envp : SSH_DFLT;
-	else
-	{
-		print_error("unknown RCMD_PGM %s\n", rcmd_pgm);
-		exit(1);
-	}
-	debug_msg("DSH_REMOTE_CMD = %s\n", dsh_remote_cmd);
-	debug_msg("RCMD_PGM = %s\n", rcmd_pgm);
-
-	push_remote_argv(inv, dsh_remote_cmd);
-
-	inv->hn_method = (envp = getenv("HN_METHOD")) ? envp : "initial_hostname";
-	if (strcmp(inv->hn_method, "initial_hostname") &&
-	    strcmp(inv->hn_method, "reliable"))
-	{
-		print_error("unknown HN_METHOD %s\n", inv->hn_method);
-		exit(1);
-	}
-	debug_msg("HN_METHOD = %s\n", inv->hn_method);
-
-	dshpath = (envp = getenv("DSHPATH")) ? envp : DSHPATH_DFLT;
-	debug_msg("DSHPATH = %s\n", dshpath);
-
-	if ((envp = getenv("DSH_TIMEOUT")) != NULL)
-	{
-		if (parse_nonneg_int(envp, &inv->timeout) != 0)
-		{
-			print_error("DSH_TIMEOUT=%s: expected a non-negative "
-			    "integer (timeout in seconds)\n", envp);
-			exit(1);
-		}
-	}
-	debug_msg("DSH_TIMEOUT = %d\n", inv->timeout);
-
-	if (getenv("DSH_COLLATE") != NULL)
-	{
-		inv->collate = 1;
-		debug_msg("DSH_COLLATE\n");
-	}
-
-#if defined(RLIMIT_NOFILE)
-	if (getrlimit(RLIMIT_NOFILE, &rl) == -1)
-	{
-		perror("getrlimit");
-	} else {
-		debug_msg("RLIMIT_NOFILE = %d (%d)\n",
-		    rl.rlim_cur, rl.rlim_max);
-		debug_msg("maximum fanout: %d\n", MAX_FANOUT(rl.rlim_cur));
-		if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 3)
-			max_fanout = MAX_FANOUT(rl.rlim_cur);
-	}
-#endif /* defined(RLIMIT_NOFILE) */
-
-#if defined(RLIMIT_NPROC)
-	if (getrlimit(RLIMIT_NPROC, &rl) == -1)
-	{
-		perror("getrlimit");
-	} else {
-		debug_msg("RLIMIT_NPROC = %d (%d)\n",
-		    rl.rlim_cur, rl.rlim_max);
-		/* XXX Reduce fanout if necessary */
-	}
-#endif /* defined(RLIMIT_NPROC) */
 
 	/*
 	 * Leading '+': stop option parsing at the first non-option argument, so
@@ -164,7 +96,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * rather than parsed as dsh options.  Without it, getopt permutes argv
 	 * and would reject the remote command's flags.
 	 */
-	while ((ch = getopt(argc, argv, "+qhivct:dDl:w:f:o:Y:")) != -1)
+	while ((ch = getopt(argc, argv, "+qhVivct:dDl:w:f:o:Y:")) != -1)
 	{
 		switch(ch)
 		{
@@ -173,6 +105,14 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				break;
 			case 'h':
 				exit(usage(argv[0]));
+				break;
+			case 'V':
+				/* yadsh extension: a uniform version/personality
+				 * report across all dialects (IBM PSSP dsh has no
+				 * -V).  The leading "dsh.pssp" token lets a wrapper
+				 * detect which dialect it is driving. */
+				printf("dsh.pssp (yadsh) %s\n", VERSION);
+				exit(0);
 				break;
 			case 'i':
 				inv->echo = 1;
@@ -276,6 +216,84 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				break;
 		}
 	}
+
+	/*
+	 * Resolve and validate the environment AFTER the option loop, so -V and -h
+	 * (handled by getopt above) short-circuit before a malformed RCMD_PGM,
+	 * HN_METHOD or DSH_TIMEOUT can exit -- a wrapper can thus detect the dialect
+	 * with `dsh -V' regardless of the caller's DSH_* settings, and getopt (not a
+	 * hand-rolled scan) reports any option/value error in argv order.  This
+	 * matches the DSM and CSM parsers, which also validate after their loop.
+	 * The remote shell is pushed here as remote_argv[0], before the options,
+	 * host slot and command appended below.
+	 */
+	rcmd_pgm = (envp = getenv("RCMD_PGM")) ? envp : "rsh";
+	if (!strcmp(rcmd_pgm, "rsh"))
+		dsh_remote_cmd = (envp = getenv("DSH_REMOTE_CMD")) ? envp : RSH_DFLT;
+	else if (!strcmp(rcmd_pgm, "secrshell"))
+		dsh_remote_cmd = (envp = getenv("DSH_REMOTE_CMD")) ? envp : SSH_DFLT;
+	else
+	{
+		print_error("unknown RCMD_PGM %s\n", rcmd_pgm);
+		exit(1);
+	}
+	debug_msg("DSH_REMOTE_CMD = %s\n", dsh_remote_cmd);
+	debug_msg("RCMD_PGM = %s\n", rcmd_pgm);
+
+	push_remote_argv(inv, dsh_remote_cmd);
+
+	inv->hn_method = (envp = getenv("HN_METHOD")) ? envp : "initial_hostname";
+	if (strcmp(inv->hn_method, "initial_hostname") &&
+	    strcmp(inv->hn_method, "reliable"))
+	{
+		print_error("unknown HN_METHOD %s\n", inv->hn_method);
+		exit(1);
+	}
+	debug_msg("HN_METHOD = %s\n", inv->hn_method);
+
+	dshpath = (envp = getenv("DSHPATH")) ? envp : DSHPATH_DFLT;
+	debug_msg("DSHPATH = %s\n", dshpath);
+
+	if ((envp = getenv("DSH_TIMEOUT")) != NULL)
+	{
+		if (parse_nonneg_int(envp, &inv->timeout) != 0)
+		{
+			print_error("DSH_TIMEOUT=%s: expected a non-negative "
+			    "integer (timeout in seconds)\n", envp);
+			exit(1);
+		}
+	}
+	debug_msg("DSH_TIMEOUT = %d\n", inv->timeout);
+
+	if (getenv("DSH_COLLATE") != NULL)
+	{
+		inv->collate = 1;
+		debug_msg("DSH_COLLATE\n");
+	}
+
+#if defined(RLIMIT_NOFILE)
+	if (getrlimit(RLIMIT_NOFILE, &rl) == -1)
+	{
+		perror("getrlimit");
+	} else {
+		debug_msg("RLIMIT_NOFILE = %d (%d)\n",
+		    rl.rlim_cur, rl.rlim_max);
+		debug_msg("maximum fanout: %d\n", MAX_FANOUT(rl.rlim_cur));
+		if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 3)
+			max_fanout = MAX_FANOUT(rl.rlim_cur);
+	}
+#endif /* defined(RLIMIT_NOFILE) */
+
+#if defined(RLIMIT_NPROC)
+	if (getrlimit(RLIMIT_NPROC, &rl) == -1)
+	{
+		perror("getrlimit");
+	} else {
+		debug_msg("RLIMIT_NPROC = %d (%d)\n",
+		    rl.rlim_cur, rl.rlim_max);
+		/* XXX Reduce fanout if necessary */
+	}
+#endif /* defined(RLIMIT_NPROC) */
 
 	/* -f overrides FANOUT; an unused (overridden) env value is not validated.
 	 * Flag and env must both be a positive integer.  Default (64) stands when
