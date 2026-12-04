@@ -93,6 +93,7 @@ EOF
 }
 
 user="root"
+unset coll_val		# so an inherited coll_val cannot pose as a -w value
 
 # Resolve the working-collective flag for the installed dialect (-w or -n).
 dsh_personality_detect || exit 1
