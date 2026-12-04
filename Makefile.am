@@ -7,7 +7,8 @@ SUBDIRS += context
 endif
 
 EXTRA_DIST = autogen.sh dsh.spec git-version-gen \
-	README.md NEWS.md INSTALL.md AUTHORS.md CHANGELOG.md LICENSE
+	README.md NEWS.md INSTALL.md AUTHORS.md CHANGELOG.md LICENSE \
+	docs/DIALECTS.md
 
 DISTCHECK_CONFIGURE_FLAGS = \
 	CFLAGS="-Wall -pedantic -Wshadow -Wpointer-arith -Wcast-align -Wmissing-prototypes -Wmissing-declarations -Wnested-externs -Winline -W -Werror"

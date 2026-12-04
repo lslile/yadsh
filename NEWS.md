@@ -9,10 +9,15 @@ First modern release of the C reimplementation. Highlights since the 1.22
 PSSP-only codebase:
 
 ### Dialects
-- Build-time dialect selection (`--enable-dialect=pssp|dsm`) produces two
-  coinstallable binaries, `dsh.pssp` and `dsh.dsm`, that share one engine, plus
-  a `dsh` symlink to the default. `pssp` follows IBM PSSP (SA22-7351); `dsm`
-  follows IBM AIX DSM.
+- Build-time dialect selection (`--enable-dialect=pssp|dsm|csm`) produces three
+  coinstallable binaries — `dsh.pssp`, `dsh.dsm`, and `dsh.csm` — that share one
+  engine, plus a `dsh` symlink to the default. `pssp` follows IBM PSSP
+  (SA22-7351); `dsm` follows IBM AIX DSM; `csm` follows IBM CSM (SA22-7933) and
+  bridges the two, accepting both the PSSP `-w` collective and the DSM
+  `-n`/`-N`/`-a` forms. All three report `-V`/`--version` uniformly.
+- The grammars differ in sharp spots — notably `-t` is the remote-shell *syntax*
+  in PSSP but the per-host *timeout* in DSM and CSM (which use `-S` for syntax).
+  [`docs/DIALECTS.md`](docs/DIALECTS.md) is a side-by-side guide.
 
 ### Engine
 - Rewritten on a bounded pthreads worker pool (previously a `select()`/SIGCHLD
@@ -27,6 +32,9 @@ PSSP-only codebase:
 ### DSM features
 - Node groups (`-N`), union of all groups (`-a`), bracketed noderanges
   (`node[1-4,7]`), and per-target `[user@]host[:port]` endpoints.
+- Device targets: `-d`/`-D`/`-A` address network devices (BMCs, switches) as a
+  class distinct from POSIX nodes, with their own built-in device groups and
+  transport knobs (`--device-rsh`, `-O`).
 - File distribution: `-e` ships and runs a local script or binary on each
   target; `-E` ships and sources an environment file. `DSH_NODE_RCP` selects
   the copy program (scp/rcp/rsync).
@@ -40,9 +48,23 @@ PSSP-only codebase:
   type, status, and class, with two-tier introspection (`PVE:help`,
   `PVE:<cluster>:help`).
 
+### CSM features
+- `dsh.csm` takes the PSSP working collective (`-w`) and the DSM `-n`/`-N`/`-a`
+  node forms interchangeably — the historical bridge between the two grammars —
+  and adds CSM-style reporting: `-R`/`--reports <dir>`, `--reportName`,
+  `--noReporting`, `-W`/`--noFileWriting`, and `--log`/`--noLogging`.
+
 ### PSSP features
 - `-Y domain` resolves `@netgroup` collectives in a named NIS domain (via
   `yp_match`, following nested netgroups) where NIS client support is built in.
+
+### Contrib wrappers
+- `contrib/` ships dialect-adaptive helper scripts (each detects the installed
+  dialect via a shared `dsh-personality.sh`): `sdsh` (dsh over key-only ssh),
+  `dshpass` (dsh over password ssh via `sshpass`, for freshly imaged hosts),
+  `dipmi` (fan `ipmitool` out over a BMC list), and `dldapsearch` + `dldapcheck`
+  (run one LDAP query across replicas — show each server's data, or report
+  whether the replicas agree).
 
 ### Build and portability
 - autotools build; the version is derived from git tags. Builds on Linux, the
@@ -53,5 +75,8 @@ PSSP-only codebase:
   fixed resolver crashes and memory leaks, and strict option parsing.
 
 ### Known gaps
-- Device contexts (`-D`, network devices as distinct from POSIX nodes) are not
-  yet implemented and are rejected rather than silently accepted.
+- Loadable *device* context helpers are not yet implemented. Device *targets*
+  work (`-d`/`-D`/`-A` via the built-in device groups), and *node* context
+  plugins work (e.g. PVE), but routing a device through a context helper (a
+  `context:` prefix on `-d`/`-D`) fails loud rather than being silently
+  accepted.

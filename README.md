@@ -11,19 +11,23 @@ It fans a command out over a configurable remote shell (`ssh`, `rsh`, or any
 host's output a line at a time under one lock. It can also serve as a generic
 parallel queue for any repeated command.
 
-## Two dialects
+## Three dialects
 
-yadsh builds one of two command-line grammars, chosen at configure time with
+yadsh builds one of three command-line grammars, chosen at configure time with
 `--enable-dialect`:
 
-| Binary     | Dialect          | Grammar                                                     |
-|------------|------------------|-------------------------------------------------------------|
-| `dsh.pssp` | `pssp` (default) | IBM PSSP `dsh` (SA22-7351): `-w`, `WCOLL`, NIS netgroups     |
-| `dsh.dsm`  | `dsm`            | IBM AIX DSM `dsh`: `-n`/`-N`/`-a`, node groups, contexts     |
+| Binary     | Dialect          | Grammar                                                                       |
+|------------|------------------|-------------------------------------------------------------------------------|
+| `dsh.pssp` | `pssp` (default) | IBM PSSP `dsh` (SA22-7351): `-w`, `WCOLL`, NIS netgroups (`-Y`)                |
+| `dsh.dsm`  | `dsm`            | IBM AIX DSM `dsh`: `-n`/`-N`/`-a`, node groups, loadable contexts (`-C`)       |
+| `dsh.csm`  | `csm`            | IBM CSM `dsh` (SA22-7933): the PSSP-to-DSM bridge, accepts both `-w` and `-n`/`-N`/`-a` |
 
-Both share one engine and are coinstallable; `make install` also drops a `dsh`
-symlink pointing at whichever dialect the build selected as default. See
-`man dsh.pssp`, `man dsh.dsm`, and `man dshbak`.
+All three share one engine and are coinstallable; `make install` also drops a
+`dsh` symlink pointing at whichever dialect the build selected as default. See
+`man dsh.pssp`, `man dsh.dsm`, `man dsh.csm`, and `man dshbak`, plus
+[`docs/DIALECTS.md`](docs/DIALECTS.md) for a side-by-side "how do I do X in each
+dialect" guide (the dialects differ in sharp spots, e.g. `-t` is the remote
+shell *syntax* in PSSP but the per-host *timeout* in DSM and CSM).
 
 ## Build
 
@@ -32,7 +36,7 @@ library. GNU Readline is used for the interactive shell when present.
 
 ```sh
 ./autogen.sh         # from a git checkout (bootstraps configure); or: autoreconf -i
-./configure          # --enable-dialect=pssp (default) or =dsm
+./configure          # --enable-dialect=pssp (default), =dsm, or =csm
 make
 make check           # run the test suite
 sudo make install
@@ -61,6 +65,15 @@ dsh.dsm -a df -h /                        # every group on the search path
 dsh.dsm -n node1,node2 -e ./check.sh --quick  # ship and run a local script
 ```
 
+CSM dialect (`dsh.csm`) is the bridge: it takes the PSSP `-w` and the DSM
+`-n`/`-N`/`-a` forms interchangeably, and adds CSM reporting (`-R`):
+
+```sh
+dsh.csm -w node1,node2 uptime             # PSSP-style working collective
+dsh.csm -n node1,node2 -z uptime          # DSM-style list, with an exit-status report
+dsh.csm -N web,db -R ./reports uname -r   # node groups, writing per-host reports
+```
+
 `dshbak` groups `host: line` output per host: `-c` coalesces hosts with
 identical output, `-x` prints a compact one-line-per-host form.
 
@@ -81,6 +94,22 @@ A context is just a trusted program in the context directory that reads
 selectors on standard input and prints `[user@]host[:port]` endpoints; see
 `man dsh.context.pve` and the CONTEXTS section of `dsh.dsm(1)`.
 
+## Contrib wrappers
+
+`contrib/` ships small wrappers that detect the installed dialect and drive
+`dsh` for common jobs:
+
+- `sdsh` — `dsh` over key-only `ssh`, strict host-key checking by default.
+- `dshpass` — `dsh` over password `ssh` (via `sshpass`), for freshly imaged
+  hosts that share one login and have no keys yet.
+- `dipmi` — fan `ipmitool` (power, SOL, SDR/SEL) out over a BMC list.
+- `dldapsearch` / `dldapcheck` — one LDAP query across replicas: `dldapsearch`
+  shows each server's results (pipe into `dshbak -c`), `dldapcheck` reports
+  whether the replicas agree.
+
+See [`contrib/README.wrappers`](contrib/README.wrappers) and the per-tool
+READMEs in `contrib/`.
+
 ## Portability
 
 Builds on Linux and the \*BSDs, and on Enterprise Linux back to EL7
@@ -91,10 +120,11 @@ and ThreadSanitizer lanes.
 ## Status
 
 Nearing its first modern release. The feature set is stable and tested across
-both dialects, and the engine, dialects, file distribution, NIS netgroup
-resolution, and loadable contexts are all in active use. Still to come: device
-contexts (`-D`, for network gear as distinct from POSIX nodes). Issues and pull
-requests are welcome.
+all three dialects; the engine, the dialects, file distribution, NIS netgroup
+resolution, device targets (`-d`/`-D`/`-A`), and loadable contexts are all in
+active use. Still to come: loadable *device* context helpers — device targets
+themselves work today through the built-in device groups, only resolving them
+through a context plugin is deferred. Issues and pull requests are welcome.
 
 ## License
 
