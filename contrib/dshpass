@@ -1,0 +1,213 @@
+#!/bin/sh
+set +o history 2>/dev/null
+#
+#  Copyright (c) 2005-2026, Larry Lile <lile@users.sourceforge.net>
+#  All rights reserved.
+#
+#  Redistribution and use in source and binary forms, with or without
+#  modification, are permitted provided that the following conditions
+#  are met:
+#  1. Redistributions of source code must retain the above copyright
+#     notice unmodified, this list of conditions, and the following
+#     disclaimer.
+#  2. Redistributions in binary form must reproduce the above copyright
+#     notice, this list of conditions and the following disclaimer in the
+#     documentation and/or other materials provided with the distribution.
+#
+#  THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+#  ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+#  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+#  ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+#  FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+#  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+#  OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+#  HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+#  LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+#  OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+#  SUCH DAMAGE.
+#
+# dshpass -- run a command on every target over password-authenticated ssh,
+# via sshpass(1).  For a freshly provisioned, uniform set of hosts that share
+# one login password and do not yet have key access:
+#
+#     dshpass -w host1,host2 -- uptime
+#
+# The password is read from the SSHPASS environment variable when non-empty,
+# otherwise prompted for on the controlling terminal.  It is NEVER taken on the
+# command
+# line (that would leak it into ps(1) and shell history) and is never echoed.
+# All targets share the one password.
+#
+# By default host-key verification is REQUIRED (StrictHostKeyChecking=yes), so
+# an impersonated target cannot silently capture the shared password.  Setting
+# DSH_INSECURE_HOSTKEY=1 disables that check -- read the SECURITY note by
+# SSHPASS_ARGS below before using it.
+#
+# Adapts to whichever yadsh dsh dialect (pssp/dsm/csm) is installed; -w always
+# names the working collective here and is translated to the dialect's own flag.
+# Needs sshpass(1).
+#
+# NOTE: as with plain dsh, the remote command is handed to ssh as separate
+# argument words, so a simple command (uptime, "df -h") passes through intact;
+# a command needing its own quoting has the usual dsh/ssh caveats.
+
+# Source the personality helper.  Resolve this script's real path first (follow
+# symlinks, and if invoked by bare name resolve it on PATH) so a symlink in
+# some other directory cannot make us source an unrelated dsh-personality.sh.
+_self=$0
+case ${_self} in
+*/*)	;;
+*)	_self=`command -v "${_self}" 2>/dev/null || printf '%s' "${_self}"` ;;
+esac
+_resolved=`readlink -f "${_self}" 2>/dev/null || true`
+if [ -n "${_resolved}" ]; then
+	_self=${_resolved}
+elif [ -L "${_self}" ]; then
+	# Could not canonicalize a symlinked invocation: fail closed rather than
+	# source a dsh-personality.sh sitting beside the symlink.
+	echo "${0##*/}: cannot resolve symlinked path ${_self}; refusing to source helper" >&2
+	exit 1
+fi
+_here=`dirname "${_self}"`
+if [ -r "${_here}/dsh-personality.sh" ]; then
+	. "${_here}/dsh-personality.sh"
+else
+	echo "${0##*/}: cannot find dsh-personality.sh next to ${_here}" >&2
+	exit 1
+fi
+
+usage() {
+	cat >&2 <<EOF
+usage: ${0##*/} [-l user] [-w collective] -- command ...
+
+  -l user        remote user (default: root)
+  -w collective  working collective: a host, or a comma-separated list of
+                 hosts, passed to the running dialect's node-selection flag.
+                 Other target forms (files, netgroups, stdin) depend on the
+                 dialect -- see that dsh's man page, or set DSH_NODE_LIST/WCOLL.
+  -h             this help
+
+The login password is read from \$SSHPASS when non-empty, else prompted on tty.
+Set DSH_INSECURE_HOSTKEY=1 to skip ssh host-key verification (default: verify).
+EOF
+}
+
+user="root"
+
+# Resolve the working-collective flag for the installed dialect (-w or -n).
+dsh_personality_detect || exit 1
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	-h|--help)
+		usage; exit 0 ;;
+	-l)
+		[ $# -ge 2 ] || { echo "${0##*/}: -l requires a user name" >&2; exit 2; }
+		user=$2; shift 2 ;;
+	-w)
+		[ $# -ge 2 ] || { echo "${0##*/}: -w requires a collective" >&2; exit 2; }
+		case $2 in
+		''|-*)	echo "${0##*/}: -w requires a collective name, not '$2'" >&2; exit 2 ;;
+		esac
+		coll_val=$2; shift 2 ;;
+	--)
+		shift; break ;;
+	-*)
+		echo "${0##*/}: unknown option: $1" >&2; usage; exit 2 ;;
+	*)
+		break ;;
+	esac
+done
+
+if [ $# -eq 0 ]; then
+	echo "${0##*/}: no command given" >&2
+	usage; exit 2
+fi
+
+# The user name is spliced into a string that dsh later splits on whitespace,
+# so reject anything but a plain user token to prevent ssh-option injection.
+case ${user} in
+''|-*|*[!A-Za-z0-9._@-]*)
+	echo "${0##*/}: invalid user name: ${user}" >&2
+	exit 2 ;;
+esac
+
+# Obtain the password without exposing it.  Read from the controlling terminal
+# (not stdin, which the dialect may use for its target list), save and restore
+# the terminal settings, and refuse rather than read with echo left on.
+if [ -z "${SSHPASS}" ]; then
+	# Authoritative tty check: stty -g yields the saved settings only when
+	# /dev/tty actually opens (a bare [ -r /dev/tty ] passes on the device
+	# node even with no controlling terminal, then open fails with ENXIO).
+	_sttysave=`{ stty -g < /dev/tty; } 2>/dev/null`
+	if [ -z "${_sttysave}" ]; then
+		echo "${0##*/}: no usable controlling terminal; set \$SSHPASS instead" >&2
+		exit 1
+	fi
+	# Clear the EXIT trap first so a signal path (which exits) does not run the
+	# restore a second time.
+	_restore_tty() { trap - EXIT; stty "${_sttysave}" < /dev/tty 2>/dev/null; printf '\n' > /dev/tty 2>/dev/null; }
+	# Never leave echo disabled: an EXIT trap is the backstop for any exit, and
+	# each catchable terminating signal restores the terminal and exits with
+	# 128+signum.  (SIGKILL cannot be caught.)
+	trap '_restore_tty' EXIT
+	trap '_restore_tty; exit 130' INT
+	trap '_restore_tty; exit 131' QUIT
+	trap '_restore_tty; exit 129' HUP
+	trap '_restore_tty; exit 143' TERM
+	trap '_restore_tty; exit 141' PIPE
+	trap '_restore_tty; exit 138' USR1
+	trap '_restore_tty; exit 140' USR2
+	if ! stty -echo < /dev/tty 2>/dev/null; then
+		echo "${0##*/}: cannot disable terminal echo; refusing to read password" >&2
+		exit 1
+	fi
+	printf 'ssh password: ' > /dev/tty
+	if IFS= read -r SSHPASS < /dev/tty; then
+		_restore_tty; trap - EXIT INT QUIT HUP TERM PIPE USR1 USR2
+	else
+		echo "${0##*/}: failed to read password" >&2
+		exit 1
+	fi
+fi
+export SSHPASS
+
+# sshpass -e reads the password from $SSHPASS; the remote shell is sshpass,
+# which then runs ssh with the options below.
+dsh_set_rcmd sshpass
+dsh_set_timeout 10
+
+SSHPASS_ARGS="-e ssh -o LogLevel=ERROR -l ${user}"
+# Host-key verification (SECURITY).  Default: REQUIRE a verified host key, so a
+# host whose key is not already in known_hosts is refused rather than trusted
+# blindly -- important here because an impersonated target would otherwise
+# receive the shared password.  StrictHostKeyChecking=yes is set explicitly to
+# override any looser default in ssh_config / ~/.ssh/config.
+#
+# WARNING: DSH_INSECURE_HOSTKEY=1 disables the check (StrictHostKeyChecking=no,
+# UserKnownHostsFile=/dev/null), so a machine impersonating a target is trusted
+# silently and is handed the shared password.  Use it only on a trusted
+# management network (e.g. bulk-provisioning freshly imaged nodes).
+# Gentler alternative to this all-or-nothing switch: pre-seed known_hosts --
+# run `ssh-keyscan host...`, VERIFY the returned keys against fingerprints you
+# trust (obtained out of band; a blind append trusts whoever answers the scan),
+# append them to ~/.ssh/known_hosts, then run normally.  (accept-new in ssh
+# config does not help here: the explicit StrictHostKeyChecking=yes overrides it.)
+# Enable the insecure path only for an explicit affirmative value, so an empty
+# or unexpected DSH_INSECURE_HOSTKEY (e.g. "0") fails safe to verification.
+case ${DSH_INSECURE_HOSTKEY:-} in
+1|[Yy]es|[Tt]rue|[Oo]n)
+	SSHPASS_ARGS="${SSHPASS_ARGS} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" ;;
+*)
+	SSHPASS_ARGS="${SSHPASS_ARGS} -o StrictHostKeyChecking=yes" ;;
+esac
+
+# Pass the collective flag only when a collective was given, so an unset -w
+# falls through to the dialect's normal WCOLL/DSH_LIST behaviour.  The flag,
+# its value and the sshpass args are intentionally unquoted (word-split);
+# "$@" (the user command) stays quoted.
+if [ -n "${coll_val+set}" ]; then
+	exec "${DSH_BIN}" ${DSH_WCOLL_OPT} "${coll_val}" -o "${SSHPASS_ARGS}" -- "$@"
+else
+	exec "${DSH_BIN}" -o "${SSHPASS_ARGS}" -- "$@"
+fi

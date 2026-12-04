@@ -1,0 +1,73 @@
+dsh wrapper scripts
+===================
+
+These small shell wrappers drive dsh for common, awkward-to-type jobs.  They
+adapt to whichever yadsh dsh dialect (dsh.pssp, dsh.dsm or dsh.csm) is
+installed, so the same wrapper works everywhere, rather than shipping one copy
+per dialect.
+
+dsh-personality.sh
+------------------
+
+A sourced helper, not a command you run directly.  It detects the running dsh
+dialect and normalises the knobs that differ between dialects (which env var or
+flag selects the remote shell, the remote-syntax flag, the working-collective
+flag, and the fanout/path/timeout env-var names), so the wrappers above can
+stay dialect-blind.
+
+Detection uses `dsh -V', which every yadsh dsh prints as
+"dsh.<dialect> (yadsh) <version>" before validating its environment, so it
+works even under a broken DSH_* environment.  Override it with
+DSH_PERSONALITY=pssp|dsm|csm, and pick a specific binary with DSH=/path/to/dsh.
+
+sdsh -- secure dsh
+------------------
+
+Runs dsh over ssh with key-only authentication: no password prompts, no
+host-key prompts.  Every argument is passed through to dsh unchanged, so use
+the installed dialect's own node-selection flag:
+
+    sdsh -w web1,web2,web3 uptime     (PSSP)
+    sdsh -n web1,web2,web3 uptime     (DSM/CSM)
+
+Replaces the old per-dialect sdsh / sdsh.pssp / sdsh.dsm trio.
+
+dshpass -- password dsh
+------------------------
+
+Runs a command on every target over password-authenticated ssh, via
+sshpass(1):
+
+    dshpass -w host1,host2 -- uptime
+
+The password is read from $SSHPASS when non-empty, otherwise prompted for on
+the controlling terminal; it is never taken on the command line and never
+echoed.
+All targets share one password, so this is for a freshly provisioned, uniform
+set -- the stopgap before key access is in place, after which you use sdsh.
+Here -w always names the working collective (a host, or a comma-separated list
+of hosts) and is translated to the running dialect's own flag; other target
+forms depend on the dialect.
+
+Host-key verification
+---------------------
+
+Both wrappers REQUIRE a verified ssh host key by default
+(StrictHostKeyChecking=yes): a host whose key is not already in your
+known_hosts is refused rather than trusted blindly.
+
+Set DSH_INSECURE_HOSTKEY=1 to disable the check (StrictHostKeyChecking=no,
+UserKnownHostsFile=/dev/null) for a trusted, freshly provisioned fleet.  Be
+aware that a machine impersonating a target is then trusted silently -- and
+with dshpass it would receive the shared password -- so use it only on a
+trusted management network.  Gentler alternative: pre-seed known_hosts -- run
+`ssh-keyscan host...`, verify the returned keys against fingerprints you trust
+(obtained out of band; a blind append trusts whoever answers the scan), then
+append them to ~/.ssh/known_hosts.  (Setting StrictHostKeyChecking=accept-new
+in ssh config does not help: the wrappers set StrictHostKeyChecking=yes
+explicitly, which overrides it.)
+
+Requirements
+------------
+
+sdsh needs ssh(1).  dshpass needs sshpass(1).

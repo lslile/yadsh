@@ -55,6 +55,8 @@ Makefile.in
 *~
 *.swp
 .DS_Store
+# NFS silly-rename tombstones (a file deleted while still open)
+.nfs*
 
 # --- generated version stamp ---
 /.tarball-version

@@ -1,0 +1,122 @@
+#!/bin/sh
+#
+#  Copyright (c) 2005-2026, Larry Lile <lile@users.sourceforge.net>
+#  All rights reserved.
+#
+#  Redistribution and use in source and binary forms, with or without
+#  modification, are permitted provided that the following conditions
+#  are met:
+#  1. Redistributions of source code must retain the above copyright
+#     notice unmodified, this list of conditions, and the following
+#     disclaimer.
+#  2. Redistributions in binary form must reproduce the above copyright
+#     notice, this list of conditions and the following disclaimer in the
+#     documentation and/or other materials provided with the distribution.
+#
+#  THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+#  ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+#  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+#  ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+#  FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+#  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+#  OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+#  HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+#  LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+#  OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+#  SUCH DAMAGE.
+#
+# sdsh -- "secure dsh": run dsh over ssh with key-only authentication, no
+# password prompts and no host-key prompts.  A single adaptive wrapper that
+# works with whichever yadsh dsh dialect (pssp/dsm/csm) is installed; it
+# replaces the old per-dialect sdsh / sdsh.pssp / sdsh.dsm trio.
+#
+# All arguments are passed through to dsh unchanged, e.g.
+#     sdsh -w node1,node2 uptime     (PSSP)
+#     sdsh -n node1,node2 uptime     (DSM/CSM)
+# Set DSH=/path/to/dsh.pssp (or DSH_PERSONALITY=pssp) to pick a specific
+# dialect when more than one is installed.
+#
+# By default host-key verification is REQUIRED (StrictHostKeyChecking=yes); set
+# DSH_INSECURE_HOSTKEY=1 to skip it for a trusted, freshly provisioned fleet.
+# See the SECURITY note by SSH_OPTS below.
+
+# Source the personality helper.  Resolve this script's real path first (follow
+# symlinks, and if invoked by bare name resolve it on PATH) so a symlink in
+# some other directory cannot make us source an unrelated dsh-personality.sh
+# sitting beside the symlink.
+_self=$0
+case ${_self} in
+*/*)	;;
+*)	_self=`command -v "${_self}" 2>/dev/null || printf '%s' "${_self}"` ;;
+esac
+_resolved=`readlink -f "${_self}" 2>/dev/null || true`
+if [ -n "${_resolved}" ]; then
+	_self=${_resolved}
+elif [ -L "${_self}" ]; then
+	# Could not canonicalize a symlinked invocation: fail closed rather than
+	# source a dsh-personality.sh sitting beside the symlink.
+	echo "${0##*/}: cannot resolve symlinked path ${_self}; refusing to source helper" >&2
+	exit 1
+fi
+_here=`dirname "${_self}"`
+if [ -r "${_here}/dsh-personality.sh" ]; then
+	. "${_here}/dsh-personality.sh"
+else
+	echo "${0##*/}: cannot find dsh-personality.sh next to ${_here}" >&2
+	exit 1
+fi
+
+dsh_personality_detect || exit 1
+
+# ssh with key-only auth and no interactive prompts.
+dsh_set_rcmd ssh
+dsh_set_timeout 10
+
+# ssh options.  dsh accumulates repeated -o values, space-joins them, then
+# splits on whitespace into separate ssh argv tokens -- so one -o with a
+# multi-word string is enough (no single token may contain whitespace).
+SSH_OPTS="-x -a -o PasswordAuthentication=no -o LogLevel=ERROR"
+# Host-key verification (SECURITY).  Default: REQUIRE a verified host key, so a
+# host whose key is not already in known_hosts is refused rather than trusted
+# blindly.  StrictHostKeyChecking=yes is set explicitly to override any looser
+# default in ssh_config / ~/.ssh/config.
+#
+# WARNING: DSH_INSECURE_HOSTKEY=1 disables the check (StrictHostKeyChecking=no,
+# UserKnownHostsFile=/dev/null).  A machine impersonating a target is then
+# trusted silently.  Use it only on a trusted management network (e.g. bulk-
+# provisioning freshly imaged nodes), never on an untrusted one.
+# Gentler alternative to this all-or-nothing switch: pre-seed known_hosts --
+# run `ssh-keyscan host...`, VERIFY the returned keys against fingerprints you
+# trust (obtained out of band; a blind append trusts whoever answers the scan),
+# append them to ~/.ssh/known_hosts, then run normally.  (accept-new in ssh
+# config does not help here: the explicit StrictHostKeyChecking=yes overrides it.)
+# Enable the insecure path only for an explicit affirmative value, so an empty
+# or unexpected DSH_INSECURE_HOSTKEY (e.g. "0") fails safe to verification.
+case ${DSH_INSECURE_HOSTKEY:-} in
+1|[Yy]es|[Tt]rue|[Oo]n)
+	SSH_OPTS="${SSH_OPTS} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" ;;
+*)
+	SSH_OPTS="${SSH_OPTS} -o StrictHostKeyChecking=yes" ;;
+esac
+
+# Offer each readable identity key to ssh (-i <key>).  A key path containing
+# whitespace cannot survive dsh's whitespace split into ssh tokens, so skip it
+# with a warning rather than silently mangle the argument list.
+for KEY in "${HOME}/.ssh/id_ed25519" "${HOME}/.ssh/id_rsa" \
+	"${HOME}/.ssh/id_ecdsa" "${HOME}/.ssh/id_dsa" "${HOME}/.ssh/identity"; do
+	if [ -r "${KEY}" ]; then
+		case ${KEY} in
+		*[[:space:]]*)
+			echo "${0##*/}: skipping identity with whitespace in its path: ${KEY}" >&2
+			;;
+		*)
+			SSH_OPTS="${SSH_OPTS} -i ${KEY}"
+			;;
+		esac
+	fi
+done
+
+# DSH_SYNTAX is deliberately unquoted (word-split into its two tokens); the ssh
+# options ride a single quoted -o value that dsh splits for us; "$@" stays
+# quoted so the user's command is passed through intact.
+exec "${DSH_BIN}" ${DSH_SYNTAX} -o "${SSH_OPTS}" "$@"
