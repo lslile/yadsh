@@ -30,18 +30,27 @@ COMMON_SOURCES = \
 
 if DIALECT_DSM
 bin_PROGRAMS =	dsh.dsm
-# context.c (the loadable-context helper loader) is dsm-only; the pssp dialect
-# has no context grammar, so it is not in COMMON_SOURCES.
+# context.c (the loadable-context helper loader) is dsm-only; the pssp and csm
+# dialects have no context grammar, so it is not in COMMON_SOURCES.
 dsh_dsm_SOURCES = $(COMMON_SOURCES) parse_dsm.c usage_dsm.c context.c
 dsh_dsm_LDADD = $(RL_LIBS)
 man_MANS = dsh.dsm.1
 CLEANFILES = dsh.dsm.1
+else
+if DIALECT_CSM
+bin_PROGRAMS =	dsh.csm
+# csm shares the node-shell engine path; no context.c (no -C context grammar).
+dsh_csm_SOURCES = $(COMMON_SOURCES) parse_csm.c usage_csm.c
+dsh_csm_LDADD = $(RL_LIBS)
+man_MANS = dsh.csm.1
+CLEANFILES = dsh.csm.1
 else
 bin_PROGRAMS =	dsh.pssp
 dsh_pssp_SOURCES = $(COMMON_SOURCES) parse_pssp.c usage_pssp.c
 dsh_pssp_LDADD = $(RL_LIBS)
 man_MANS = dsh.pssp.1
 CLEANFILES = dsh.pssp.1
+endif
 endif
 
 noinst_HEADERS = \
@@ -58,14 +67,19 @@ noinst_HEADERS = \
 		resolv.h \
 		usage.h
 
-# Both dialects' man-page templates ship in every tarball.  The parser and
-# usage source of the dialect NOT built this time go in EXTRA_DIST too, so
-# `make dist' from either configuration yields a tree that builds both.
-EXTRA_DIST = dsh.pssp.1.in dsh.dsm.1.in
+# Every dialect's man-page template ships in every tarball.  The parser and
+# usage source (and dsm's context.c) of the dialects NOT built this time go in
+# EXTRA_DIST too, so `make dist' from any configuration yields a tree that
+# builds all three.
+EXTRA_DIST = dsh.pssp.1.in dsh.dsm.1.in dsh.csm.1.in
 if DIALECT_DSM
-EXTRA_DIST += parse_pssp.c usage_pssp.c
+EXTRA_DIST += parse_pssp.c usage_pssp.c parse_csm.c usage_csm.c
 else
-EXTRA_DIST += parse_dsm.c usage_dsm.c context.c
+if DIALECT_CSM
+EXTRA_DIST += parse_pssp.c usage_pssp.c parse_dsm.c usage_dsm.c context.c
+else
+EXTRA_DIST += parse_dsm.c usage_dsm.c context.c parse_csm.c usage_csm.c
+endif
 endif
 
 edit = sed \
@@ -79,6 +93,10 @@ dsh.pssp.1: Makefile $(srcdir)/dsh.pssp.1.in
 dsh.dsm.1: Makefile $(srcdir)/dsh.dsm.1.in
 	rm -f dsh.dsm.1
 	$(edit) $(srcdir)/dsh.dsm.1.in > dsh.dsm.1
+
+dsh.csm.1: Makefile $(srcdir)/dsh.csm.1.in
+	rm -f dsh.csm.1
+	$(edit) $(srcdir)/dsh.csm.1.in > dsh.csm.1
 
 # Convenience symlinks: `dsh' -> the dialect binary, `dsh.1' -> its man page.
 # Default dialect is pssp so `dsh' and `man dsh' keep working as before.

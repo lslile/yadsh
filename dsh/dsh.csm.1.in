@@ -1,0 +1,388 @@
+.\"  Copyright (c) 2004-2026, Larry Lile <lile@users.sourceforge.net>
+.\"  All rights reserved.
+.\"
+.\"  Redistribution and use in source and binary forms, with or without
+.\"  modification, are permitted provided that the following conditions
+.\"  are met:
+.\"  1. Redistributions of source code must retain the above copyright
+.\"     notice unmodified, this list of conditions, and the following
+.\"     disclaimer.
+.\"  2. Redistributions in binary form must reproduce the above copyright
+.\"     notice, this list of conditions and the following disclaimer in the
+.\"     documentation and/or other materials provided with the distribution.
+.\"
+.\"  THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\"  ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\"  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\"  ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\"  FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\"  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\"  OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\"  HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\"  LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\"  OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\"  SUCH DAMAGE.
+.\"
+.\"
+.Dd December 3, 2026
+.Dt DSH.CSM 1
+.Os "dsh.csm (@VERSION@)"
+.Sh NAME
+.Nm dsh.csm
+.Nd distributed shell (IBM CSM dialect)
+.Sh SYNOPSIS
+.Nm
+.Op Fl h | Fl V | Fl q
+.Pp
+.Nm
+.Op Fl n Ar node_list | Fl
+.Op Fl w Ar node_list | Fl
+.Op Fl N Ar nodegroups
+.Op Fl a
+.Op Fl f Ar fanout
+.Op Fl t Ar timeout
+.Op Fl S Ar csh|ksh
+.Op Fl s
+.Op Fl v
+.Op Fl z
+.Op Fl c
+.Op Fl i
+.Op Fl m
+.Op Fl L
+.Op Fl l Ar user
+.Op Fl o Dq Ar remote_options
+.Op Fl r Ar remote_shell
+.Op Fl R Ar directory | Fl Fl reports Ar directory
+.Op Fl Fl reportName Ar name
+.Op Fl Fl noReporting
+.Op Fl W | Fl Fl noFileWriting
+.Op Fl Fl log Ar file
+.Op Fl Fl noLogging
+.Op command
+.Sh DESCRIPTION
+.Nm
+runs a command in parallel across a set of node targets, tagging each line of
+output with the name of the node it came from.  It is the
+.Em CSM
+dialect of
+.Xr dsh 1 ,
+following the command grammar of the IBM Cluster Systems Management
+.Nm dsh
+utility (SA22-7933), the lineage bridge between the PSSP grammar of
+.Xr dsh.pssp 1
+and the DSM grammar of
+.Xr dsh.dsm 1 .
+All dialects share one engine and are coinstallable; the plain
+.Nm dsh
+name resolves to whichever dialect the build selected as the default.
+.Pp
+Targets come from the command line or, failing that, the environment.  On the
+command line the
+.Em node list
+is named with
+.Fl n ,
+the
+.Em working collective
+with
+.Fl w ,
+and node groups with
+.Fl N ;
+when more than one of these is given the results are unioned, and
+.Fl n
+takes precedence over
+.Fl w
+for the base list.  If none of
+.Fl n , Fl w , Fl N ,
+or
+.Fl a
+is given, the file named by
+.Ev DSH_LIST ,
+else
+.Ev WCOLL ,
+is read instead.  A command-line source thus
+.Em replaces
+the environment file rather than adding to it: giving
+.Fl N
+alone selects only those groups, not the
+.Ev DSH_LIST
+or
+.Ev WCOLL
+contents.
+.Fl a
+adds every node in every group file on the search path and may not be combined
+with
+.Fl n
+or
+.Fl w .
+A list file holds one target per line; blank lines and lines beginning with
+.Ql #
+are ignored.
+.Pp
+A target token may contain a single bracketed numeric range or list, for
+example
+.Ic node[1-4,7] ,
+which expands to
+.Ic node1 node2 node3 node4 node7 .
+The low bound sets the zero-pad width, so
+.Ic n[08-10]
+yields
+.Ic n08 n09 n10 .
+.Pp
+As a lone argument to
+.Fl n
+or
+.Fl w ,
+.Fl
+reads target host names from standard input, one per line; it cannot be combined
+with
+.Fl N .
+.Pp
+The remote shell is
+.Xr ssh 1
+or
+.Xr rsh 1
+as chosen by
+.Fl r ,
+then
+.Ev DSH_REMOTE_CMD ,
+then the default
+.Pa rsh ;
+options for it come from
+.Fl o
+or
+.Ev DSH_REMOTE_OPTS .
+Unless
+.Fl L
+is given, the local locale variables are exported to each target before the
+command runs, and
+.Ev DSH_PATH
+sets the remote search path.  The remote shell syntax defaults to
+.Ic ksh
+unless
+.Fl S
+selects
+.Ic csh .
+By default output is held per target and printed in a block once that target
+finishes;
+.Fl s
+streams each target's output as it arrives instead.
+.Ss Node groups
+.Nm
+has no Cluster Systems Management database, so
+.Fl N
+and
+.Fl a
+resolve group names from a flat file search path rather than the CSM node-group
+registry.  Each group is a file of host names (one per line) found in a
+directory on the path.  The path is the user's
+.Pa $XDG_CONFIG_HOME/yadsh/DSH
+(else
+.Pa $HOME/.config/yadsh/DSH )
+followed by the compiled-in system default; a user group shadows a system group
+of the same name.
+.Ev DSH_NODEGROUP_PATH ,
+if set, replaces the path (a yadsh extension).
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl n Ar node_list | Fl
+A comma- or space-separated list of node targets, with optional bracket
+ranges, or
+.Fl
+to read host names from standard input.  May be given more than once; the lists
+are unioned.
+.It Fl w Ar node_list | Fl
+As
+.Fl n ,
+but naming the working collective.  When both are given,
+.Fl n
+takes precedence.
+.It Fl N Ar nodegroups
+A comma-separated list of node group names, each resolved from the group search
+path and added to the command-line target selection.  Like
+.Fl n
+and
+.Fl w ,
+its presence means the
+.Ev DSH_LIST
+and
+.Ev WCOLL
+files are not read.
+.It Fl a
+Add every node in every group file on the search path.  Not valid with
+.Fl n
+or
+.Fl w .
+.It Fl f Ar fanout
+Maximum number of concurrent remote shells (default 64; 1 is serial).  Overrides
+.Ev DSH_FANOUT .
+.It Fl t Ar timeout
+Per-command timeout in seconds; 0 waits indefinitely.  Overrides
+.Ev DSH_TIMEOUT .
+.It Fl S Ar csh|ksh
+Remote shell syntax for the locale and
+.Ev DSH_PATH
+setup (default
+.Ic ksh ) .
+.It Fl s
+Stream output as it arrives (unsorted) rather than buffering per target.
+.It Fl v
+Verify each target responds before adding it to the run.
+.It Fl z
+Append each target's exit status to its output.
+.It Fl c
+Continue sending commands to a target even after one returns non-zero.
+.It Fl i
+Prompt before dropping a target that is not responding, rather than silently
+excluding it.
+.It Fl m
+Print a start and a finish status line for each target as it is monitored.
+.It Fl L
+Do not export the local locale environment to the targets.
+.It Fl l Ar user
+Remote user name for the remote shell.
+.It Fl o Dq Ar remote_options
+Options passed through to the remote shell program.  May be given more than
+once; the words are accumulated.  Overrides
+.Ev DSH_REMOTE_OPTS .
+.It Fl r Ar remote_shell
+Full path of the remote shell program (default
+.Pa rsh ) .
+Overrides
+.Ev DSH_REMOTE_CMD .
+.It Fl R Ar directory , Fl Fl reports Ar directory
+Write each target's standard output and standard error to individual files in a
+unique subdirectory created under
+.Ar directory .
+Overrides
+.Ev DSH_REPORTS_DIRECTORY .
+.It Fl Fl reportName Ar name
+Base name for the unique reports subdirectory (an integer extension is appended
+to make it unique; default
+.Ic dsh ) .
+.It Fl Fl noReporting
+Disable reporting even if
+.Fl R
+or
+.Ev DSH_REPORTS_DIRECTORY
+is set.
+.It Fl W , Fl Fl noFileWriting
+Disable the per-target output files while reporting is otherwise enabled.
+.It Fl Fl log Ar file
+Append a run log to
+.Ar file .
+Overrides
+.Ev DSH_LOG .
+.It Fl Fl noLogging
+Disable logging even if
+.Fl Fl log
+or
+.Ev DSH_LOG
+is set.
+.It Fl q
+Show the resolved configuration (remote shell, fanout, timeout, syntax, group
+path, list files) and exit.  Must be given alone.
+.It Fl v Ns , Fl h , Fl V
+.Fl h
+prints a usage summary and
+.Fl V
+the version.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width DSH_REPORTS_DIRECTORY
+.It Ev DSH_LIST
+File naming the node list, read only when none of
+.Fl n , Fl w , Fl N ,
+or
+.Fl a
+is given.
+.It Ev WCOLL
+File naming the working collective, read only when none of
+.Fl n , Fl w , Fl N ,
+or
+.Fl a
+is given and
+.Ev DSH_LIST
+is unset.
+.It Ev DSH_NODEGROUP_PATH
+Colon-separated directories searched for
+.Fl N / Fl a
+group files (a yadsh extension; replaces the default path).
+.It Ev DSH_FANOUT
+Default fanout; overridden by
+.Fl f .
+.It Ev DSH_TIMEOUT
+Default per-command timeout in seconds; overridden by
+.Fl t .
+.It Ev DSH_REMOTE_CMD
+Default remote shell program; overridden by
+.Fl r .
+.It Ev DSH_REMOTE_OPTS
+Default remote shell options; overridden by
+.Fl o .
+.It Ev DSH_PATH
+Search path exported on each target before the command runs.
+.It Ev DSH_LOG
+Default run-log file; overridden by
+.Fl Fl log
+and disabled by
+.Fl Fl noLogging .
+.It Ev DSH_REPORTS_DIRECTORY
+Default reports directory; overridden by
+.Fl R
+and disabled by
+.Fl Fl noReporting .
+.It Ev DSH_DEBUG
+When set, print parser and engine debugging to standard error.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 when every target ran its command successfully.  It exits non-zero when
+a target could not be reached, a command returned non-zero, or the invocation
+was invalid.
+.Sh EXAMPLES
+Run
+.Ic uptime
+on three nodes:
+.Pp
+.Dl dsh.csm -n node1,node2,node3 uptime
+.Pp
+Run
+.Ic df -h
+on every member of the
+.Ic webservers
+group, streaming output:
+.Pp
+.Dl dsh.csm -s -N webservers df -h
+.Sh COMPATIBILITY
+.Nm
+follows the CSM
+.Nm dsh
+grammar of SA22-7933.  Because yadsh has no CSM cluster database,
+.Fl N
+and
+.Fl a
+resolve from a flat group-file path (see
+.Sx Node groups )
+rather than the CSM node-group registry, and
+.Fl v
+uses an
+.Xr ssh 1 Ns / Ns Xr rsh 1
+reachability probe rather than
+.Nm lsnode .
+The companion long options
+.Fl Fl reportName ,
+.Fl Fl noReporting ,
+and
+.Fl Fl noLogging
+are referenced but not formally defined in SA22-7933; they are implemented here
+per its prose.  The CSM generated summary-report file is not yet produced; the
+per-target output files and the run log are.
+.Sh SEE ALSO
+.Xr dsh 1 ,
+.Xr dsh.dsm 1 ,
+.Xr dsh.pssp 1 ,
+.Xr dshbak 1 ,
+.Xr rsh 1 ,
+.Xr ssh 1
+.Sh AUTHORS
+.An Larry Lile Aq Mt lile@users.sourceforge.net

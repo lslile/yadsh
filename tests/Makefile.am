@@ -10,8 +10,13 @@ dialect_TESTS = dsh-dsm.test dsh-dsm-notify.test dsh-dsm-filedist.test \
 		dsh-dsm-context.test dsh-dsm-memberaddr.test dsh-dsm-loader.test \
 		dsh-dsm-device.test context-pve.test
 else
+if DIALECT_CSM
+dsh_binary = dsh.csm
+dialect_TESTS = dsh-csm.test
+else
 dsh_binary = dsh.pssp
 dialect_TESTS = dsh.test dsh-interactive.test
+endif
 endif
 
 AM_TESTS_ENVIRONMENT = \
@@ -70,5 +75,5 @@ TESTS = dshbak.test $(dialect_TESTS)
 EXTRA_DIST = dshbak.test dsh.test dsh-interactive.test dsh-dsm.test \
 	     dsh-dsm-notify.test dsh-dsm-filedist.test dsh-dsm-context.test \
 	     dsh-dsm-memberaddr.test dsh-dsm-loader.test dsh-dsm-device.test \
-	     context-pve.test \
+	     context-pve.test dsh-csm.test \
 	     notify-pty.py fake-rcmd netgroup_null.c netgroup_yp.c

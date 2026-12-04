@@ -46,19 +46,22 @@ dnl Build-time CLI grammar selection.  Each build produces exactly one
 dnl dialect binary (dsh.$DIALECT); `make install' adds a convenience `dsh'
 dnl symlink pointing at it.  Default is pssp so existing scripts and ~/bin
 dnl wrappers never break.  pssp = IBM PSSP dsh syntax; dsm = IBM DSM dsh
-dnl syntax (AIX Distributed Systems Management).  The two binaries are
-dnl coinstallable (dsh.pssp, dsh.dsm) and share the engine; only the parser
-dnl and usage text differ per dialect.
+dnl syntax (AIX Distributed Systems Management); csm = IBM CSM dsh syntax
+dnl (Cluster Systems Management, the PSSP->CSM->DSM lineage bridge).  The
+dnl binaries are coinstallable (dsh.pssp, dsh.dsm, dsh.csm) and share the
+dnl engine; only the parser and usage text differ per dialect.
 AC_ARG_ENABLE([dialect],
-  [AS_HELP_STRING([--enable-dialect=pssp|dsm],
+  [AS_HELP_STRING([--enable-dialect=pssp|dsm|csm],
     [CLI grammar to build (default: pssp)])],
   [dialect=$enableval], [dialect=pssp])
 AS_CASE([$dialect],
   [pssp], [],
   [dsm], [],
-  [AC_MSG_ERROR([invalid --enable-dialect=$dialect (expected pssp or dsm)])])
+  [csm], [],
+  [AC_MSG_ERROR([invalid --enable-dialect=$dialect (expected pssp, dsm, or csm)])])
 AC_SUBST([DIALECT], [$dialect])
 AM_CONDITIONAL([DIALECT_DSM], [test "x$dialect" = xdsm])
+AM_CONDITIONAL([DIALECT_CSM], [test "x$dialect" = xcsm])
 
 dnl Checks for libraries.
 AC_SEARCH_LIBS(inet_aton, resolv)

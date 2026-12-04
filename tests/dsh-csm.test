@@ -1,0 +1,121 @@
+#!/bin/sh
+# dsh.csm (CSM dialect) target selection + command assembly.  CSM reaches a node
+# with its remote shell, exporting the locale (unless -L) and DSH_PATH before the
+# command, ksh syntax by default (-S csh switches to setenv).  Targets come from
+# -n / -w / -N / -a with precedence -n > -w > DSH_LIST > WCOLL; -N groups add;
+# -a is exclusive with -n/-w.  The remote shell here is a fake that prints its
+# argv so we can confirm exactly what reached exec.
+set -e
+
+DSH=${DSH:-../dsh/dsh.csm}
+
+unset LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY \
+      LC_NUMERIC LC_TIME LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE \
+      LC_MEASUREMENT LC_IDENTIFICATION 2>/dev/null || true
+unset DSH_LIST WCOLL DSH_NODEGROUP_PATH DSH_REMOTE_CMD DSH_REMOTE_OPTS \
+      DSH_FANOUT DSH_TIMEOUT DSH_PATH DSH_LOG DSH_REPORTS_DIRECTORY DSH_DEBUG \
+      2>/dev/null || true
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# argv-dumping fake remote shell (name contains "ssh" so a :port flag is offered).
+SSH="$WORK/fake-ssh"
+cat > "$SSH" <<'EOF'
+#!/bin/sh
+printf 'ARGV:'
+for a in "$@"; do printf '%s|' "$a"; done
+printf '\n'
+EOF
+chmod +x "$SSH"
+
+GRP="$WORK/groups"; mkdir -p "$GRP"
+printf '127.0.0.1\n127.0.0.2\n' > "$GRP/web"
+printf '# a comment\n127.0.0.3\n' > "$GRP/db"
+
+run() { "$DSH" -r "$SSH" "$@" 2>/dev/null | sed -n 's/.*ARGV://p'; }
+
+# -- -n list: host, locale export (ksh/Bourne), then the command. -------------
+a=$(LANG=C run -n 127.0.0.1 uptime)
+case "$a" in
+  "127.0.0.1|LANG='C'; export LANG;|uptime|") : ;;
+  *) echo "-n ksh locale: got '$a'"; exit 1;; esac
+
+# -- -S csh switches the locale/PATH export to setenv; both values are quoted. -
+a=$(LANG=C DSH_PATH=/opt/bin run -S csh -n 127.0.0.1 id)
+case "$a" in
+  "127.0.0.1|setenv LANG 'C';|setenv PATH '/opt/bin';|id|") : ;;
+  *) echo "-S csh: got '$a'"; exit 1;; esac
+
+# -- DSH_PATH is single-quoted so metacharacters cannot inject (fix, Codex). ---
+a=$(DSH_PATH='/x:$(touch /tmp/pwn)' run -L -n 127.0.0.1 id)
+case "$a" in
+  "127.0.0.1|PATH='/x:\$(touch /tmp/pwn)'; export PATH;|id|") : ;;
+  *) echo "DSH_PATH quoting: got '$a'"; exit 1;; esac
+
+# -- -L suppresses the locale export; -l is baked before the host. ------------
+a=$(LANG=C run -L -l admin -n 127.0.0.1 id)
+case "$a" in
+  "-l|admin|127.0.0.1|id|") : ;;
+  *) echo "-L + -l: got '$a'"; exit 1;; esac
+
+# -- -o options are split and passed to the remote shell before the host. -----
+a=$(run -L -o '-p 2222' -n 127.0.0.1 id)
+case "$a" in
+  "-p|2222|127.0.0.1|id|") : ;;
+  *) echo "-o split: got '$a'"; exit 1;; esac
+
+# -- a noderange expands (zero-pad from the low bound). ------------------------
+n=$(run -L -w '127.0.0.[1-3]' hostname | grep -c '^127\.0\.0\.[123]|hostname|$')
+[ "$n" = 3 ] || { echo "noderange: expected 3, got $n"; exit 1; }
+
+# -- an overflowing noderange is skipped, not expanded or hung (fix, Codex). --
+a=$(run -L -n '127.0.0.1,n[99999999999999999999-99999999999999999999]' x)
+case "$a" in "127.0.0.1|x|") : ;;
+  *) echo "overflow noderange: got '$a'"; exit 1;; esac
+
+# -- -N resolves group files (the db group's comment line is skipped). --------
+m=$(DSH_NODEGROUP_PATH="$GRP" "$DSH" -r "$SSH" -L -N web,db true 2>/dev/null \
+    | grep -c '127\.0\.0\.[123]')
+[ "$m" = 3 ] || { echo "-N group resolve: expected 3 hosts, got $m"; exit 1; }
+
+# -- precedence: -n wins over -w (only the -n host is reached). ----------------
+out=$("$DSH" -r "$SSH" -L -n 127.0.0.1 -w 127.0.0.2 true 2>/dev/null)
+printf '%s\n' "$out" | grep -q '127\.0\.0\.1' || {
+	echo "precedence: -n host missing: $out"; exit 1; }
+printf '%s\n' "$out" | grep -q '127\.0\.0\.2' && {
+	echo "precedence: -w host should be ignored when -n given: $out"; exit 1; }
+true
+
+# -- DSH_LIST is the fallback when no explicit source is named. ---------------
+printf '127.0.0.1\n' > "$WORK/nl"
+a=$(DSH_LIST="$WORK/nl" run -L hostname)
+case "$a" in "127.0.0.1|hostname|") : ;;
+  *) echo "DSH_LIST fallback: got '$a'"; exit 1;; esac
+
+# -- WCOLL is the fallback below DSH_LIST. ------------------------------------
+printf '127.0.0.2\n' > "$WORK/wc"
+a=$(WCOLL="$WORK/wc" run -L hostname)
+case "$a" in "127.0.0.2|hostname|") : ;;
+  *) echo "WCOLL fallback: got '$a'"; exit 1;; esac
+
+# -- -a may not combine with -n/-w (fail loud). -------------------------------
+if DSH_NODEGROUP_PATH="$GRP" "$DSH" -r "$SSH" -a -n 127.0.0.1 true \
+    >/dev/null 2>&1; then
+	echo "-a with -n: expected failure"; exit 1; fi
+
+# -- no targets at all fails loud. --------------------------------------------
+if "$DSH" -r "$SSH" true >/dev/null 2>&1; then
+	echo "no targets: expected failure"; exit 1; fi
+
+# -- -R creates a unique reports subdirectory. --------------------------------
+REP="$WORK/reports"
+DSH_NODEGROUP_PATH="$GRP" "$DSH" -r "$SSH" -L -R "$REP" --reportName run -n 127.0.0.1 \
+    true >/dev/null 2>&1 || true
+[ -d "$REP/run" ] || { echo "-R: reports subdir $REP/run not created"; exit 1; }
+
+# -- -q prints the configuration and exits 0. ---------------------------------
+"$DSH" -q 2>/dev/null | grep -q 'dsh.csm configuration' || {
+	echo "-q: no configuration banner"; exit 1; }
+
+echo "dsh-csm: OK"
