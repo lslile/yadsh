@@ -26,7 +26,8 @@ COMMON_SOURCES = \
 		invocation.c \
 		print.c \
 		proc.c \
-		resolv.c
+		resolv.c \
+		targetlist.c
 
 if DIALECT_DSM
 bin_PROGRAMS =	dsh.dsm
@@ -65,6 +66,7 @@ noinst_HEADERS = \
 		proc.h \
 		queue.h \
 		resolv.h \
+		targetlist.h \
 		usage.h
 
 # Every dialect's man-page template ships in every tarball.  The parser and

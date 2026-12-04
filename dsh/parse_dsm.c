@@ -51,8 +51,8 @@
 #include "includes.h"
 #include "parse.h"
 #include "context.h"
+#include "targetlist.h"
 
-#include <dirent.h>
 #if defined(HAVE_GETOPT_H)
 #include <getopt.h>
 #endif
@@ -83,7 +83,6 @@
 /* getopt_long vals for long-only options (> any char value). */
 #define OPT_LOG		256
 #define OPT_DEVICE_RSH	257		/* --device-rsh, no short form (T16) */
-#define NODERANGE_CAP	100000		/* guard against runaway [1-N] blowups */
 
 /*
  * -X env-var filtering.  With -X, DSH_* environment variables are ignored
@@ -126,20 +125,6 @@ env_get(const char *name)
 	if (!env_kept(name))
 		return NULL;
 	return getenv(name);
-}
-
-/*
- * The remote shell syntaxes dsh knows how to export DSH_PATH for.  Only the
- * export-vs-setenv distinction matters: the csh family (csh, tcsh) uses
- * `setenv', while the Bourne family (sh, ksh) uses `export'.  We accept
- * exactly these four and reject anything else rather than assume an unknown
- * shell (zsh, say) is Bourne-style.
- */
-static int
-valid_syntax(const char *s)
-{
-	return strcmp(s, "csh") == 0 || strcmp(s, "tcsh") == 0 ||
-	    strcmp(s, "ksh") == 0 || strcmp(s, "sh") == 0;
 }
 
 /* Return strdup("base,add"), freeing base.  Avoids asprintf (not portable
@@ -329,168 +314,6 @@ mk_remote_tmp(void)
 }
 
 /*
- * A growable comma-separated string of target names.  sb_add() appends one
- * name, inserting the separating comma as needed.
- */
-struct strbuf
-{
-	char	*buf;
-	size_t	 len;	/* strlen(buf) */
-	size_t	 cap;
-};
-
-static void
-sb_add(struct strbuf *sb, const char *name)
-{
-	size_t	 add = strlen(name);
-	size_t	 need = sb->len + add + 2;	/* comma + NUL */
-
-	if (need > sb->cap)
-	{
-		size_t	 ncap = sb->cap ? sb->cap : 64;
-		char	*nb;
-
-		while (ncap < need)
-			ncap *= 2;
-		if ((nb = (char *)realloc(sb->buf, ncap)) == NULL)
-		{
-			perror("Unable to allocate target list - realloc");
-			exit(1);
-		}
-		sb->buf = nb;
-		sb->cap = ncap;
-	}
-	if (sb->len > 0)
-		sb->buf[sb->len++] = ',';
-	memcpy(sb->buf + sb->len, name, add);
-	sb->len += add;
-	sb->buf[sb->len] = '\0';
-}
-
-/*
- * Single-quote a string for safe interpolation into a Bourne/csh setup word,
- * so a locale (or any) value cannot inject shell code into the remote command.
- * Each embedded ' becomes '\'' (close quote, escaped quote, reopen).  Returns a
- * malloc'd string including the surrounding quotes; the caller frees it.
- */
-static char *
-shell_squote(const char *s)
-{
-	size_t	 n = strlen(s) * 4 + 3;		/* each ' -> 4 chars, + '' + NUL */
-	char	*q, *p;
-	const char *c;
-
-	if ((q = (char *)malloc(n)) == NULL)
-	{
-		perror("malloc");
-		exit(1);
-	}
-	p = q;
-	*p++ = '\'';
-	for (c = s; *c != '\0'; c++)
-	{
-		if (*c == '\'')
-		{
-			*p++ = '\'';
-			*p++ = '\\';
-			*p++ = '\'';
-			*p++ = '\'';
-		}
-		else
-			*p++ = *c;
-	}
-	*p++ = '\'';
-	*p = '\0';
-	return q;
-}
-
-/*
- * Expand one target token that may contain a single bracketed range/list,
- * e.g. "node[1-4,7]" -> node1 node2 node3 node4 node7, preserving the zero-pad
- * width of the low bound.  A token with no '[' is added verbatim.  Only one
- * bracket pair per token is handled in this first cut.
- */
-static void
-expand_token(struct strbuf *sb, const char *token)
-{
-	const char	*lb = strchr(token, '[');
-	const char	*rb = lb ? strchr(lb, ']') : NULL;
-	size_t		 prelen;
-	const char	*suffix;
-	char		*spec, *item, *save;
-	char		 name[1024];
-
-	if (lb == NULL || rb == NULL || rb < lb)
-	{
-		sb_add(sb, token);		/* no range: literal */
-		return;
-	}
-
-	prelen = (size_t)(lb - token);
-	suffix = rb + 1;
-	if (prelen >= sizeof(name))
-	{
-		sb_add(sb, token);		/* too long to expand: literal */
-		return;
-	}
-
-	/* Copy the bracket body ("1-4,7") so strtok_r can carve it up. */
-	{
-		size_t	 blen = (size_t)(rb - lb - 1);
-		if ((spec = (char *)malloc(blen + 1)) == NULL)
-		{
-			perror("malloc");
-			exit(1);
-		}
-		memcpy(spec, lb + 1, blen);
-		spec[blen] = '\0';
-	}
-
-	for (item = strtok_r(spec, ",", &save); item != NULL;
-	     item = strtok_r(NULL, ",", &save))
-	{
-		char	*dash = strchr(item, '-');
-		long	 lo, hi, n;
-		int	 width;
-		char	*end;
-
-		if (dash == NULL)
-		{
-			/* single value: keep its literal text (and width) */
-			if (prelen + strlen(item) + strlen(suffix) < sizeof(name))
-			{
-				snprintf(name, sizeof(name), "%.*s%s%s",
-				    (int)prelen, token, item, suffix);
-				sb_add(sb, name);
-			}
-			continue;
-		}
-
-		*dash = '\0';
-		lo = strtol(item, &end, 10);
-		if (*item == '\0' || *end != '\0')
-			continue;		/* malformed low bound: skip */
-		hi = strtol(dash + 1, &end, 10);
-		if (*(dash + 1) == '\0' || *end != '\0' || hi < lo)
-			continue;		/* malformed/empty/reversed: skip */
-		if (hi - lo + 1 > NODERANGE_CAP)
-		{
-			print_error("noderange %s expands past %d entries\n",
-			    token, NODERANGE_CAP);
-			exit(1);
-		}
-		width = (int)strlen(item);	/* zero-pad to low-bound width */
-		for (n = lo; n <= hi; n++)
-		{
-			snprintf(name, sizeof(name), "%.*s%0*ld%s",
-			    (int)prelen, token, width, n, suffix);
-			sb_add(sb, name);
-		}
-	}
-	free(spec);
-}
-
-/*
  * The default context for an unprefixed target: -C, else $DSH_CONTEXT, else the
  * built-in "DSH".  Set once in parse_invocation before any target is routed.
  * File-static so the token splitter and the -N loop can read it without
@@ -503,10 +326,9 @@ static size_t		 g_def_ctxlen = 3;
  * resolve a DSH group in TOK_GROUPS mode without threading it through. */
 static const char	*g_ngpath;
 
-static void resolve_group(struct strbuf *, const char *, const char *);
-
-/* add_tokens() modes: a plain group-file line, a -n target, or a -N group. */
-#define TOK_PLAIN	0
+/* add_tokens() modes: a -n target, a -N group, or their device equivalents.
+ * (Plain group-file / helper-output lines are handled by the shared
+ * read_group_file / add_plain_tokens, not routed through add_tokens.) */
 #define TOK_NODES	1
 #define TOK_GROUPS	2
 #define TOK_DEVICES	3	/* -d: literal device targets (T16) */
@@ -600,11 +422,10 @@ emit_target(void *arg, const char *line)
  * stop_at_comment is set, a token beginning with '#' ends the string
  * (group-file comments).
  *
- * mode decides what each token becomes: TOK_PLAIN expands it as a literal DSH
- * target (group-file lines and helper output); TOK_NODES is a -n target and
- * TOK_GROUPS a -N group, each split into context + selector -- a built-in DSH
- * selector resolves here (expand/resolve_group) and any other context is
- * recorded for context_resolve().
+ * mode decides how each token routes: TOK_NODES is a -n target and TOK_GROUPS a
+ * -N group (TOK_DEVICES / TOK_DEVICEGROUPS the device equivalents), each split
+ * into context + selector -- a built-in DSH selector resolves here (expand or
+ * resolve_group) and any other context is recorded for context_resolve().
  */
 static void
 add_tokens(struct strbuf *sb, const char *str, int stop_at_comment, int mode)
@@ -651,9 +472,6 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment, int mode)
 			break;
 		if (len == 0)
 			continue;
-		if (mode == TOK_PLAIN)
-			expand_token(sb, tok);	/* literal DSH target */
-		else
 		{
 			const char	*name, *sel;
 			size_t		 nlen;
@@ -702,309 +520,6 @@ static void
 add_list(struct strbuf *sb, const char *arg)
 {
 	add_tokens(sb, arg, 0, TOK_NODES);	/* -n: direct targets */
-}
-
-/*
- * Read a node-group file, adding each whitespace-separated name.  Blank lines
- * and lines beginning with '#' are ignored.  Returns 0 on success, -1 if the
- * file could not be opened, is not a regular file, or could not be read in
- * full.  On failure errno is left meaningful for the caller's strerror(), and
- * any targets added from a file that then failed mid-read are rolled back, so a
- * partial group never lingers and never shadows a complete copy later on the
- * search path.
- */
-static int
-read_group_file(struct strbuf *sb, const char *path)
-{
-	FILE		*fp;
-	char		 line[4096];
-	struct stat	 st;
-	size_t		 saved_len = sb->len;
-	int		 fd, fs, saved;
-
-	/* Open non-blocking and check the type BEFORE reading: fopen() blocks
-	 * forever on a FIFO (O_RDONLY waits for a writer) and opens a directory
-	 * happily on Linux.  A non-regular entry named like a group must count as
-	 * "not found" so -N/-a reach a real group file later on the path -- without
-	 * hanging on the way.  (O_NONBLOCK has no effect on regular-file reads.)
-	 * Leave errno meaningful: keep an fstat() failure's errno, else EISDIR for
-	 * the non-regular case; save it across close(), which may clobber errno. */
-	if ((fd = open(path, O_RDONLY | O_NONBLOCK)) < 0)
-		return -1;
-	fs = fstat(fd, &st);
-	if (fs != 0 || !S_ISREG(st.st_mode))
-	{
-		saved = (fs != 0) ? errno : EISDIR;
-		close(fd);
-		errno = saved;
-		return -1;
-	}
-	if ((fp = fdopen(fd, "r")) == (FILE *)NULL)
-	{
-		saved = errno;
-		close(fd);
-		errno = saved;
-		return -1;
-	}
-	while (fgets(line, sizeof(line), fp) != NULL)
-		add_tokens(sb, line, 1, TOK_PLAIN);	/* '#' ends the line */
-	if (ferror(fp))
-	{
-		/* A read error must not leave a partial, shadowing group: roll the
-		 * target buffer back to what it held before this file, then fail. */
-		saved = errno;
-		fclose(fp);
-		sb->len = saved_len;
-		if (sb->buf != (char *)NULL)
-			sb->buf[saved_len] = '\0';
-		errno = saved;
-		return -1;
-	}
-	fclose(fp);
-	return 0;
-}
-
-/*
- * Build the default DSH node-group search path, used when DSH_NODEGROUP_PATH is
- * unset.  The user's XDG config directory comes first (so a user's groups
- * shadow the system's), then the compiled-in system default
- * YADSH_NODEGROUP_PATH_DEFAULT ($(sysconfdir)/yadsh/DSH by default).
- *
- *   user:  $XDG_CONFIG_HOME/yadsh/DSH, else $HOME/.config/yadsh/DSH.  Per the
- *          XDG spec a relative $XDG_CONFIG_HOME is ignored (only an absolute
- *          path counts); with neither XDG nor HOME usable the user element is
- *          omitted and only the system default remains.
- *
- * XDG_CONFIG_HOME and HOME are not DSH_* variables, so they are read with plain
- * getenv() (not env_get()); -X must not hide them.  Returns a malloc'd string
- * the caller frees; exits on OOM.
- */
-static char *
-default_nodegroup_path(void)
-{
-	const char	*xdg = getenv("XDG_CONFIG_HOME");
-	const char	*home = getenv("HOME");
-	char		*user = (char *)NULL;
-	char		*path;
-	size_t		 n;
-
-	if (xdg != (const char *)NULL && xdg[0] == '/')
-	{
-		n = strlen(xdg) + sizeof("/yadsh/DSH");
-		if ((user = (char *)malloc(n)) == (char *)NULL)
-		{
-			perror("malloc");
-			exit(1);
-		}
-		snprintf(user, n, "%s/yadsh/DSH", xdg);
-	}
-	else if (home != (const char *)NULL && home[0] == '/')
-	{
-		n = strlen(home) + sizeof("/.config/yadsh/DSH");
-		if ((user = (char *)malloc(n)) == (char *)NULL)
-		{
-			perror("malloc");
-			exit(1);
-		}
-		snprintf(user, n, "%s/.config/yadsh/DSH", home);
-	}
-
-	if (user == (char *)NULL)
-	{
-		if ((path = strdup(YADSH_NODEGROUP_PATH_DEFAULT)) == (char *)NULL)
-		{
-			perror("strdup");
-			exit(1);
-		}
-		return path;
-	}
-
-	n = strlen(user) + 1 + sizeof(YADSH_NODEGROUP_PATH_DEFAULT);
-	if ((path = (char *)malloc(n)) == (char *)NULL)
-	{
-		perror("malloc");
-		exit(1);
-	}
-	snprintf(path, n, "%s:%s", user, YADSH_NODEGROUP_PATH_DEFAULT);
-	free(user);
-	return path;
-}
-
-/*
- * T16: the built-in DSH device-group search path when DSH_DEVICEGROUP_PATH is
- * unset -- the user's XDG dir then the compile-time system default, exactly
- * like default_nodegroup_path() but for devices (a yadsh extension; IBM's DSH
- * context has no device groups).  Returns a malloc'd string the caller frees.
- */
-static char *
-default_devicegroup_path(void)
-{
-	const char	*xdg = getenv("XDG_CONFIG_HOME");
-	const char	*home = getenv("HOME");
-	char		*user = (char *)NULL;
-	char		*path;
-	size_t		 n;
-
-	if (xdg != (const char *)NULL && xdg[0] == '/')
-	{
-		n = strlen(xdg) + sizeof("/yadsh/devices");
-		if ((user = (char *)malloc(n)) == (char *)NULL)
-		{
-			perror("malloc");
-			exit(1);
-		}
-		snprintf(user, n, "%s/yadsh/devices", xdg);
-	}
-	else if (home != (const char *)NULL && home[0] == '/')
-	{
-		n = strlen(home) + sizeof("/.config/yadsh/devices");
-		if ((user = (char *)malloc(n)) == (char *)NULL)
-		{
-			perror("malloc");
-			exit(1);
-		}
-		snprintf(user, n, "%s/.config/yadsh/devices", home);
-	}
-
-	if (user == (char *)NULL)
-	{
-		if ((path = strdup(YADSH_DEVICEGROUP_PATH_DEFAULT)) == (char *)NULL)
-		{
-			perror("strdup");
-			exit(1);
-		}
-		return path;
-	}
-
-	n = strlen(user) + 1 + sizeof(YADSH_DEVICEGROUP_PATH_DEFAULT);
-	if ((path = (char *)malloc(n)) == (char *)NULL)
-	{
-		perror("malloc");
-		exit(1);
-	}
-	snprintf(path, n, "%s:%s", user, YADSH_DEVICEGROUP_PATH_DEFAULT);
-	free(user);
-	return path;
-}
-
-/* Resolve one named group by searching each directory in DSH_NODEGROUP_PATH. */
-static void
-resolve_group(struct strbuf *sb, const char *ngpath, const char *group)
-{
-	char	*copy, *dir, *save;
-	char	 path[4096];
-	int	 found = 0;
-
-	if (ngpath == NULL || *ngpath == '\0')
-	{
-		print_error("-N %s: DSH_NODEGROUP_PATH is not set\n", group);
-		exit(1);
-	}
-	if ((copy = strdup(ngpath)) == NULL)
-	{
-		perror("strdup");
-		exit(1);
-	}
-	for (dir = strtok_r(copy, ":", &save); dir != NULL && !found;
-	     dir = strtok_r(NULL, ":", &save))
-	{
-		snprintf(path, sizeof(path), "%s/%s", dir, group);
-		if (read_group_file(sb, path) == 0)
-			found = 1;
-	}
-	free(copy);
-	if (!found)
-	{
-		print_error("node group '%s' not found in DSH_NODEGROUP_PATH\n",
-		    group);
-		exit(1);
-	}
-}
-
-/* -a: union of every node in every group file under DSH_NODEGROUP_PATH. */
-static void
-resolve_all_groups(struct strbuf *sb, const char *ngpath)
-{
-	char	 *copy, *dir, *save;
-	char	**seen = (char **)NULL;	/* group names already taken */
-	size_t	  nseen = 0, i;
-
-	if (ngpath == NULL || *ngpath == '\0')
-	{
-		print_error("-a: DSH_NODEGROUP_PATH is not set\n");
-		exit(1);
-	}
-	if ((copy = strdup(ngpath)) == NULL)
-	{
-		perror("strdup");
-		exit(1);
-	}
-	for (dir = strtok_r(copy, ":", &save); dir != NULL;
-	     dir = strtok_r(NULL, ":", &save))
-	{
-		DIR		*d;
-		struct dirent	*ent;
-		char		 path[4096];
-
-		if ((d = opendir(dir)) == NULL)
-			continue;
-		while ((ent = readdir(d)) != NULL)
-		{
-			struct stat	 st;
-			char		**tmp;
-			int		 dup = 0;
-
-			if (ent->d_name[0] == '.')
-				continue;
-			/* First directory with a given group name wins, so a
-			 * user group shadows a system group of the same name --
-			 * the same precedence -N uses.  Without this, -a would
-			 * union both and run on hosts -N would have shadowed. */
-			for (i = 0; i < nseen; i++)
-				if (strcmp(seen[i], ent->d_name) == 0)
-				{
-					dup = 1;
-					break;
-				}
-			if (dup)
-				continue;
-			snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
-			if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
-				continue;
-			if (read_group_file(sb, path) != 0)
-				continue;	/* unreadable: not taken */
-			if ((tmp = (char **)realloc(seen,
-			    sizeof(char *) * (nseen + 1))) == (char **)NULL)
-			{
-				perror("realloc");
-				exit(1);
-			}
-			seen = tmp;
-			if ((seen[nseen] = strdup(ent->d_name)) == (char *)NULL)
-			{
-				perror("strdup");
-				exit(1);
-			}
-			nseen++;
-		}
-		closedir(d);
-	}
-	for (i = 0; i < nseen; i++)
-		free(seen[i]);
-	free(seen);
-	free(copy);
-}
-
-/* Read DSH_NODE_LIST (a file that replaced PSSP's WCOLL) into the target set. */
-static void
-read_node_list_file(struct strbuf *sb, const char *path)
-{
-	if (read_group_file(sb, path) != 0)
-	{
-		print_error("cannot open DSH_NODE_LIST file %s: %s\n",
-		    path, strerror(errno));
-		exit(1);
-	}
 }
 
 static int
@@ -1463,7 +978,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * resolve_group()/resolve_all_groups() -- a deliberate "no path" must not
 	 * silently resolve against the defaults. */
 	if (ngpath == NULL)
-		ngpath = ngpath_default = default_nodegroup_path();
+		ngpath = ngpath_default =
+		    default_group_path("DSH", YADSH_NODEGROUP_PATH_DEFAULT);
 	node_list_env = env_get("DSH_NODE_LIST");
 
 	/*
@@ -1492,7 +1008,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		    : ((envp = env_get("DSH_DEVICE_OPTS")) ? envp : (char *)NULL);
 		dgpath = env_get("DSH_DEVICEGROUP_PATH");
 		if (dgpath == (char *)NULL)
-			dgpath = dgpath_default = default_devicegroup_path();
+			dgpath = dgpath_default = default_group_path("devices",
+			    YADSH_DEVICEGROUP_PATH_DEFAULT);
 	}
 
 	/* -s streaming disables per-target buffering; DSM buffers by default. */
@@ -1531,7 +1048,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	if (aflag)
 		resolve_all_groups(&targets, ngpath);
 	if (!explicit_sel && node_list_env != NULL)
-		read_node_list_file(&targets, node_list_env);
+		read_list_file(&targets, node_list_env, "DSH_NODE_LIST");
 
 	/* T16: assemble device targets into their own set (-d list, -D groups,
 	 * -A all; DSH_DEVICE_LIST the fallback).  Resolved against the device
@@ -1546,7 +1063,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		if (Aflag)
 			resolve_all_groups(&dtargets, dgpath);
 		if (!explicit_dev && device_list_env != NULL)
-			read_node_list_file(&dtargets, device_list_env);
+			read_list_file(&dtargets, device_list_env, "DSH_DEVICE_LIST");
 	}
 
 	/* An introspection target (CONTEXT:help / :version / :capabilities) is
@@ -1685,31 +1202,32 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 
 	if (dsh_path != NULL && *dsh_path != '\0')
 	{
-		char	*tmp;
+		char	*tmp, *qpath = shell_squote(dsh_path);	/* guard injection */
 		size_t	 n;
 
 		if (csh)
 		{
-			n = strlen("setenv PATH ;") + strlen(dsh_path) + 1;
+			n = strlen("setenv PATH ;") + strlen(qpath) + 1;
 			if ((tmp = (char *)malloc(n)) == NULL)
 			{
 				perror("malloc");
 				exit(1);
 			}
-			snprintf(tmp, n, "setenv PATH %s;", dsh_path);
+			snprintf(tmp, n, "setenv PATH %s;", qpath);
 		}
 		else
 		{
-			n = strlen("PATH=; export PATH;") + strlen(dsh_path) + 1;
+			n = strlen("PATH=; export PATH;") + strlen(qpath) + 1;
 			if ((tmp = (char *)malloc(n)) == NULL)
 			{
 				perror("malloc");
 				exit(1);
 			}
-			snprintf(tmp, n, "PATH=%s; export PATH;", dsh_path);
+			snprintf(tmp, n, "PATH=%s; export PATH;", qpath);
 		}
 		push_remote_argv(inv, tmp);
 		free(tmp);
+		free(qpath);
 	}
 
 	/*

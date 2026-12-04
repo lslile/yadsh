@@ -286,8 +286,9 @@ fi
 # `setenv PATH', sh and ksh emit `export PATH'.  -T traces the remote command;
 # LC_* are unset above so only the PATH setup word appears.
 for s in csh tcsh; do
+	# DSH_PATH is single-quoted in the export (guards shell injection).
 	DSH_PATH=/opt/bin "$DSH" -S "$s" -T -r "$FAKE" -n 127.0.0.1 true 2>&1 \
-	    | grep -q 'setenv PATH /opt/bin' || {
+	    | grep -q "setenv PATH '/opt/bin'" || {
 		echo "-S $s: expected setenv (csh family)"; exit 1; }
 done
 for s in sh ksh; do

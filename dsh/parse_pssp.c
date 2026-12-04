@@ -36,6 +36,7 @@
 
 #include "includes.h"
 #include "parse.h"
+#include "targetlist.h"
 
 #if !defined(RSH_DFLT)
 #define RSH_DFLT "/usr/bin/rsh"
@@ -339,19 +340,20 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 
 	if (strlen(dshpath))
 	{
-		char *tmp;
+		char *tmp, *qpath = shell_squote(dshpath);	/* guard injection */
 		if (tflag)
 		{
 			tmp = (char *)malloc(sizeof(char) *
-				(strlen(dshpath) + strlen("setenv PATH ;") + 1) );
-			sprintf(tmp, "setenv PATH %s;", dshpath);
+				(strlen(qpath) + strlen("setenv PATH ;") + 1) );
+			sprintf(tmp, "setenv PATH %s;", qpath);
 		} else {
 			tmp = (char *)malloc(sizeof(char) *
-				(strlen(dshpath) + strlen("PATH=; export PATH;") + 1) );
-			sprintf(tmp, "PATH=%s; export PATH;", dshpath);
+				(strlen(qpath) + strlen("PATH=; export PATH;") + 1) );
+			sprintf(tmp, "PATH=%s; export PATH;", qpath);
 		}
 		push_remote_argv(inv, tmp);
 		free(tmp);
+		free(qpath);
 	}
 
 	if (argc)
