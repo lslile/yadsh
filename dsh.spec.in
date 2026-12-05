@@ -4,7 +4,7 @@
 
 %define dshpath /sbin:/usr/sbin:/bin:/usr/bin:/etc/usr/kerberos/sbin:/usr/kerberos/bin:/usr/local/bin:/usr/local/sys/bin
 
-Summary: Distributed Shell (PSSP dialect) and dshbak
+Summary: Distributed Shell (PSSP dialect), dshbak, and contrib wrappers
 Name: dsh
 Version: %ver
 Release: %rel
@@ -20,19 +20,33 @@ Dsh is a parallel distributed shell.  It runs the same command in parallel
 across many hosts using a remote shell such as rsh, kerberized rsh or ssh.
 
 This package provides the IBM PSSP command grammar as dsh.pssp, the dshbak
-output formatter, and the convenience `dsh' symlink pointing at the PSSP
-dialect (the portable default).  The IBM DSM grammar is in the dsh-dsm
-subpackage; the two binaries are coinstallable.
+output formatter, the convenience `dsh' symlink pointing at the PSSP dialect
+(the portable default), and the contrib wrapper scripts (sdsh, dshpass, dipmi,
+dldapsearch, dldapcheck).  The IBM DSM and CSM grammars are in the dsh-dsm and
+dsh-csm subpackages; all three binaries are coinstallable.
 
 %package dsm
-Summary: Distributed Shell (DSM dialect)
+Summary: Distributed Shell (DSM dialect) and the PVE context helper
 Group: System Environment/Shells
 Requires: dsh = %{version}-%{release}
 
 %description dsm
 The IBM DSM (AIX Distributed Systems Management) command grammar of dsh,
 installed as dsh.dsm.  It shares the engine with dsh.pssp and is coinstallable
-alongside it; `dsh' continues to point at the default dialect.
+alongside it; `dsh' continues to point at the default dialect.  This subpackage
+also ships the loadable PVE (Proxmox VE) context helper, which only the DSM
+dialect uses.
+
+%package csm
+Summary: Distributed Shell (CSM dialect)
+Group: System Environment/Shells
+Requires: dsh = %{version}-%{release}
+
+%description csm
+The IBM CSM (Cluster Systems Management) command grammar of dsh, installed as
+dsh.csm.  It bridges the PSSP and DSM grammars, accepting both the PSSP working
+collective (-w) and the DSM -n/-N/-a node forms, and shares the engine with the
+other dialects.  Coinstallable; `dsh' continues to point at the default dialect.
 
 %changelog
 
@@ -41,14 +55,15 @@ alongside it; `dsh' continues to point at the default dialect.
 
 %build
 # Build each dialect from this one source tree in its own VPATH subdirectory,
-# so a single spec produces both binaries.
+# so a single spec produces all three binaries.
 export CFLAGS="%{optflags}"
-for dialect in pssp dsm; do
+for dialect in pssp dsm csm; do
 	mkdir -p _build/$dialect
 	( cd _build/$dialect && \
 	  ../../configure \
 		--prefix=%{_prefix} \
 		--bindir=%{_bindir} \
+		--libexecdir=%{_libexecdir} \
 		--mandir=%{_mandir} \
 		--enable-dialect=$dialect \
 		--with-rsh=/usr/bin/rsh \
@@ -58,9 +73,11 @@ done
 
 %install
 rm -rf $RPM_BUILD_ROOT
-# Install dsm first, then pssp last, so the `dsh' / `dsh.1' convenience links
-# (created by each build's install hooks) end up pointing at the pssp default.
+# Install the non-default dialects first and pssp last, so the `dsh' / `dsh.1'
+# convenience links (created by each build's install hooks) end up pointing at
+# the pssp default.
 make -C _build/dsm  install DESTDIR=$RPM_BUILD_ROOT
+make -C _build/csm  install DESTDIR=$RPM_BUILD_ROOT
 make -C _build/pssp install DESTDIR=$RPM_BUILD_ROOT
 
 %clean
@@ -71,7 +88,13 @@ make -C _build/pssp install DESTDIR=$RPM_BUILD_ROOT
 %{_bindir}/dsh
 %{_bindir}/dsh.pssp
 %{_bindir}/dshbak
+# Contrib wrappers (dialect-adaptive; installed by every dialect build).
+%{_bindir}/sdsh
+%{_bindir}/dshpass
 %{_bindir}/dipmi
+%{_bindir}/dldapsearch
+%{_bindir}/dldapcheck
+%{_bindir}/dsh-personality.sh
 %{_mandir}/man1/dsh.1*
 %{_mandir}/man1/dsh.pssp.1*
 %{_mandir}/man1/dshbak.1*
@@ -80,3 +103,13 @@ make -C _build/pssp install DESTDIR=$RPM_BUILD_ROOT
 %defattr(-, root, root)
 %{_bindir}/dsh.dsm
 %{_mandir}/man1/dsh.dsm.1*
+# The PVE context helper is installed only by the DSM build.
+%dir %{_libexecdir}/yadsh
+%dir %{_libexecdir}/yadsh/context
+%{_libexecdir}/yadsh/context/PVE
+%{_mandir}/man1/dsh.context.pve.1*
+
+%files csm
+%defattr(-, root, root)
+%{_bindir}/dsh.csm
+%{_mandir}/man1/dsh.csm.1*
