@@ -71,3 +71,42 @@ paths (`--prefix`, `--bindir`, `--sysconfdir`, `--libexecdir`).
 
 Linux (Ubuntu, AlmaLinux 8/9/10), the \*BSDs (FreeBSD, OpenBSD, NetBSD), and
 Enterprise Linux back to EL7 (gcc 4.8.5, glibc 2.17).
+
+## Building on CentOS 7 / EL7
+
+CentOS 7 reached end-of-life on 2024-06-30, so a stock `centos:7` image can no
+longer install packages: its repos point at the retired `mirror.centos.org` /
+`mirrorlist.centos.org`. The archived packages live at `vault.centos.org`, but
+that host is now a CloudFront CDN that intermittently returns **HTTP 403** on
+individual objects even though the content exists — a flaky edge, not an outage.
+Rewriting the repos to a stable archive mirror avoids it. For example:
+
+```sh
+cat > /etc/yum.repos.d/CentOS-Base.repo <<'EOF'
+[base]
+name=CentOS-7 - Base
+baseurl=https://archive.kernel.org/centos-vault/7.9.2009/os/x86_64/
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7
+[updates]
+name=CentOS-7 - Updates
+baseurl=https://archive.kernel.org/centos-vault/7.9.2009/updates/x86_64/
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7
+[extras]
+name=CentOS-7 - Extras
+baseurl=https://archive.kernel.org/centos-vault/7.9.2009/extras/x86_64/
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7
+EOF
+yum -y install gcc make autoconf automake libtool gettext-devel git
+```
+
+The stock `RPM-GPG-KEY-CentOS-7` key still verifies these packages. Other stable
+mirrors: `linuxsoft.cern.ch/centos-vault/7.9.2009`,
+`mirror.nsc.liu.se/centos-store/7.9.2009`.
+
+When building from a git checkout on EL7, bootstrap with the host's own autotools
+(`autoreconf -fi`) before `./configure`: a tree whose generated files came from a
+newer automake will otherwise try to re-run a version of `aclocal` that EL7 does
+not have.

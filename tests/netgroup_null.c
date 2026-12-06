@@ -30,8 +30,7 @@ static int t_count;
 int setnetgrent(const char *netgroup) { (void)netgroup; t_idx = 0; return 1; }
 void endnetgrent(void) { }
 
-int getnetgrent(char **restrict hostp, char **restrict userp,
-		char **restrict domainp)
+int getnetgrent(char **hostp, char **userp, char **domainp)
 {
 	if (t_idx >= t_count)
 		return 0;
