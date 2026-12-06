@@ -1006,8 +1006,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * the default port.  The *_opt values are static literals (not freed).
 	 */
 	inv->addr_fields = 1;
-	inv->rsh_port_opt = (strstr(rsh, "ssh") != (char *)NULL)
-	    ? (char *)"-p" : (char *)NULL;
+	inv->rsh_port_opt = prog_is_ssh(rsh) ? (char *)"-p" : (char *)NULL;
 
 	/*
 	 * T23: -4/-6 forces the address family.  The resolver (resolv_host) uses
@@ -1020,7 +1019,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * below (once the used transports are known) rather than connecting over
 	 * the wrong family.
 	 */
-	if (addr_family != AF_UNSPEC && strstr(rsh, "ssh") != (char *)NULL)
+	if (addr_family != AF_UNSPEC && prog_is_ssh(rsh))
 		fam_flag = (addr_family == AF_INET) ? "-4" : "-6";
 	inv->addr_family = addr_family;
 
@@ -1059,7 +1058,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		 * it; the port-option choice follows the shell actually used. */
 		device_rsh = drflag ? drflag
 		    : ((envp = env_get("DSH_DEVICE_RSH")) ? envp : rsh);
-		inv->device_rsh_port_opt = (strstr(device_rsh, "ssh") != (char *)NULL)
+		inv->device_rsh_port_opt = prog_is_ssh(device_rsh)
 		    ? (char *)"-p" : (char *)NULL;
 		device_opts = Oflag ? Oflag
 		    : ((envp = env_get("DSH_DEVICE_OPTS")) ? envp : (char *)NULL);
@@ -1160,14 +1159,14 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 */
 	if (addr_family != AF_UNSPEC)
 	{
-		if (targets.len > 0 && strstr(rsh, "ssh") == (char *)NULL)
+		if (targets.len > 0 && !prog_is_ssh(rsh))
 		{
 			print_error("-4/-6 forces the address family, but the node "
 			    "remote shell '%s' is not ssh and cannot enforce it\n",
 			    rsh);
 			exit(1);
 		}
-		if (dtargets.len > 0 && strstr(device_rsh, "ssh") == (char *)NULL)
+		if (dtargets.len > 0 && !prog_is_ssh(device_rsh))
 		{
 			print_error("-4/-6 forces the address family, but the device "
 			    "remote shell '%s' is not ssh and cannot enforce it\n",
@@ -1369,8 +1368,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		}
 		else if ((copy_prog = find_on_path("rsync")) == (char *)NULL)
 		{
-			const char	*first = (strstr(rsh, "ssh") != NULL)
-					       ? "scp" : "rcp";
+			const char	*first = prog_is_ssh(rsh) ? "scp" : "rcp";
 			const char	*second = (strcmp(first, "scp") == 0)
 					        ? "rcp" : "scp";
 
@@ -1384,9 +1382,11 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				exit(1);
 			}
 		}
-		/* "path contains rsync" (IBM): true for /usr/bin/rsync or a bare
-		 * rsync; selects the perms-preserving, -e-carrying invocation. */
-		copy_rsync = (strstr(copy_prog, "rsync") != NULL);
+		/* The AIX DSM dsh spec's one name rule: "if path contains rsync".
+		 * prog_is_rsync honours it on the basename, so /usr/bin/rsync or a
+		 * bare rsync match but a directory called rsync does not; selects
+		 * the perms-preserving, -e-carrying invocation. */
+		copy_rsync = prog_is_rsync(copy_prog);
 
 		/*
 		 * T15: a per-target :port must also reach the copy.  scp spells
@@ -1395,9 +1395,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		 * stays NULL and a :port with -e/-E active is refused, fail-loud
 		 * (see collective_add_member).  Static literal; not freed.
 		 */
-		inv->copy_port_opt = (!copy_rsync
-		    && strstr(copy_prog, "scp") != NULL) ? (char *)"-P"
-							 : (char *)NULL;
+		inv->copy_port_opt = (!copy_rsync && prog_is_scp(copy_prog))
+		    ? (char *)"-P" : (char *)NULL;
 
 		/*
 		 * T23: a forced family the copy transport cannot enforce is an
@@ -1407,7 +1406,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		 * has no family flag, so reject -4/-6 with rcp.
 		 */
 		if (addr_family != AF_UNSPEC && !copy_rsync
-		    && strstr(copy_prog, "scp") == (char *)NULL)
+		    && !prog_is_scp(copy_prog))
 		{
 			print_error("-4/-6 forces the address family, but the copy "
 			    "program '%s' (rcp) cannot enforce it; use scp or rsync "
@@ -1420,7 +1419,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		 * -4/-6 directly; rsync carries it inside its -e ssh string (via
 		 * fam_flag, below). */
 		if (addr_family != AF_UNSPEC && !copy_rsync
-		    && strstr(copy_prog, "scp") != (char *)NULL)
+		    && prog_is_scp(copy_prog))
 			push_copy_argv(inv,
 			    (addr_family == AF_INET) ? (char *)"-4" : (char *)"-6");
 		if (copy_rsync)
@@ -1587,8 +1586,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		push_device_argv(inv, device_rsh);
 		/* T23: force the family on the device transport too, when it is
 		 * ssh-family (the resolver already enforced it for every target). */
-		if (addr_family != AF_UNSPEC
-		    && strstr(device_rsh, "ssh") != (char *)NULL)
+		if (addr_family != AF_UNSPEC && prog_is_ssh(device_rsh))
 			push_device_argv(inv,
 			    (addr_family == AF_INET) ? (char *)"-4" : (char *)"-6");
 		if (device_opts != NULL && *device_opts != '\0')

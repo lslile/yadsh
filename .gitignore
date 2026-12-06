@@ -32,6 +32,7 @@ Makefile.in
 .libs/
 /dsh/dsh.pssp
 /dsh/dsh.dsm
+/dsh/dsh.csm
 /dshbak/dshbak
 
 # Generated man pages (from the .in templates)

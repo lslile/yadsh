@@ -259,8 +259,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * parse [user@]host[:port] (addr_fields stays 0), so a bare IPv6 literal
 	 * works but the bracket/port forms are DSM/CSM only.
 	 */
-	if (addr_family != AF_UNSPEC
-	    && strstr(dsh_remote_cmd, "ssh") != (char *)NULL)
+	if (addr_family != AF_UNSPEC && prog_is_ssh(dsh_remote_cmd))
 		fam_flag = (addr_family == AF_INET) ? "-4" : "-6";
 	else if (addr_family != AF_UNSPEC)
 	{

@@ -9,7 +9,7 @@
 # that user (geteuid() != 0, so YADSH_CONTEXT_PATH is honored and "owned by root
 # or you" is satisfied); a root dsh would instead be confined to the compiled
 # path and root-owned helpers.  The remote shell is a fake that prints its argv
-# (named with "ssh" so the port flag is offered), so we can confirm the resolved
+# (basename exactly "ssh" so the port flag is offered), so we can confirm the resolved
 # user/port reached exec.
 set -e
 
@@ -37,8 +37,8 @@ trap 'rm -rf "$WORK"' EXIT
 CTX="$WORK/ctx"; mkdir -p "$CTX"; chmod 0755 "$CTX"
 export YADSH_CONTEXT_PATH="$CTX"
 
-# argv-dumping fake remote shell (its name contains "ssh" so -p is offered).
-SSH="$WORK/fake-ssh"
+# argv-dumping fake remote shell (basename exactly "ssh" so -p is offered).
+SSH="$WORK/ssh"
 cat > "$SSH" <<'EOF'
 #!/bin/sh
 printf 'ARGV:'

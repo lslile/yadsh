@@ -4,7 +4,7 @@
 # a raw CLI line -- no DSH_PATH/locale export, no -e/-E file distribution -- and
 # built-in device groups come from DSH_DEVICEGROUP_PATH.  Nodes and devices may
 # be combined in one run; a name cannot be both.  The remote shell is a fake
-# that prints its argv (named with "ssh" so the port flag is offered), so we can
+# that prints its argv (basename exactly "ssh" so the port flag is offered), so we can
 # confirm what reached exec for each class.
 set -e
 
@@ -21,7 +21,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 # argv-dumping fake remote shells (names contain "ssh" so -p is offered).
-SSH="$WORK/fake-ssh"
+SSH="$WORK/ssh"
 cat > "$SSH" <<'EOF'
 #!/bin/sh
 printf 'ARGV:'
@@ -30,7 +30,7 @@ printf '\n'
 EOF
 chmod +x "$SSH"
 # a non-ssh device remote shell (no port option) for the port fail-loud case.
-RSH="$WORK/fake-rsh"
+RSH="$WORK/rsh"
 cp "$SSH" "$RSH"
 
 DEV="$WORK/dev"; mkdir -p "$DEV"

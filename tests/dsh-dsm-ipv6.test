@@ -9,8 +9,8 @@
 #
 # The remote shell and copy program are replaced by fakes that print/record
 # their argv, so we assert exactly what dsh would exec.  The port/family flags
-# are offered only for an ssh-family path (strstr "ssh"), so the ssh fake is
-# named with "ssh" in it.
+# are offered only for an ssh-family path (basename exactly "ssh"), so the ssh
+# fake is named exactly "ssh".
 set -e
 
 DSH=${DSH:-../dsh/dsh.dsm}
@@ -26,9 +26,9 @@ unset DSH_NODE_RSH DSH_NODE_OPTS DSH_NODE_RCP
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-# Fake remote shells: one whose path contains "ssh" (so dsh offers -p and
+# Fake remote shells: one whose basename is exactly "ssh" (so dsh offers -p and
 # -4/-6), one that does not (to prove no family flag is passed to e.g. rsh).
-for f in fake-ssh fake-rsh; do
+for f in ssh rsh; do
 	cat > "$WORK/$f" <<'EOF'
 #!/bin/sh
 printf 'ARGV:'
@@ -37,8 +37,8 @@ printf '\n'
 EOF
 	chmod +x "$WORK/$f"
 done
-SSH="$WORK/fake-ssh"
-RSH="$WORK/fake-rsh"
+SSH="$WORK/ssh"
+RSH="$WORK/rsh"
 
 run() {		# run <fake> <dsh args...> -> the ARGV: line (sans host tag)
 	fake="$1"; shift

@@ -16,14 +16,14 @@ unset DSH_REMOTE_CMD DSH_REMOTE_OPTS
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-cat > "$WORK/fake-ssh" <<'EOF'
+cat > "$WORK/ssh" <<'EOF'
 #!/bin/sh
 printf 'ARGV:'
 for a in "$@"; do printf '%s|' "$a"; done
 printf '\n'
 EOF
-chmod +x "$WORK/fake-ssh"
-SSH="$WORK/fake-ssh"
+chmod +x "$WORK/ssh"
+SSH="$WORK/ssh"
 
 run() {		# run <dsh args...> -> the ARGV: line (sans host tag)
 	"$DSH" -r "$SSH" "$@" 2>/dev/null | sed -n 's/.*ARGV://p'
@@ -60,14 +60,14 @@ printf '%s\n' "$out" | grep -qi 'unknown host' || {
 	echo "-4 on IPv6-only: expected 'unknown host', got '$out'"; exit 1; }
 
 # -- a forced family on a non-ssh remote shell is refused (no -4/-6 flag). -----
-cat > "$WORK/fake-rsh" <<'EOF'
+cat > "$WORK/rsh" <<'EOF'
 #!/bin/sh
 printf 'ARGV:'
 for a in "$@"; do printf '%s|' "$a"; done
 printf '\n'
 EOF
-chmod +x "$WORK/fake-rsh"
-out=$("$DSH" -r "$WORK/fake-rsh" -6 -n '[::1]' true 2>&1 </dev/null || true)
+chmod +x "$WORK/rsh"
+out=$("$DSH" -r "$WORK/rsh" -6 -n '[::1]' true 2>&1 </dev/null || true)
 printf '%s\n' "$out" | grep -qi 'cannot enforce' || {
 	echo "rsh -6: expected a 'cannot enforce' refusal, got '$out'"; exit 1; }
 case "$out" in

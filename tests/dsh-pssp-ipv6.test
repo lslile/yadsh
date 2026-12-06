@@ -3,7 +3,7 @@
 # [user@]host[:port] member grammar (no brackets, no per-target port), so an
 # IPv6 target is a bare literal (e.g. ::1); -4/-6 still force the resolver family
 # and, for an ssh-family transport (RCMD_PGM=secrshell, or a DSH_REMOTE_CMD whose
-# path contains "ssh"), inject the matching flag.  The remote shell is a fake
+# basename is exactly "ssh"), inject the matching flag.  The remote shell is a fake
 # that prints its argv.
 set -e
 
@@ -12,14 +12,14 @@ DSH=${DSH:-../dsh/dsh.pssp}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-cat > "$WORK/fake-ssh" <<'EOF'
+cat > "$WORK/ssh" <<'EOF'
 #!/bin/sh
 printf 'ARGV:'
 for a in "$@"; do printf '%s|' "$a"; done
 printf '\n'
 EOF
-chmod +x "$WORK/fake-ssh"
-SSH="$WORK/fake-ssh"
+chmod +x "$WORK/ssh"
+SSH="$WORK/ssh"
 
 # PSSP selects the remote shell by RCMD_PGM + DSH_REMOTE_CMD; a path containing
 # "ssh" is treated as ssh-family (offered -4/-6).
@@ -52,14 +52,14 @@ printf '%s\n' "$out" | grep -qi 'unknown host' || {
 	echo "-4 on IPv6-only: expected 'unknown host', got '$out'"; exit 1; }
 
 # -- a forced family on a non-ssh remote shell is refused (no -4/-6 flag). -----
-cat > "$WORK/fake-rsh" <<'EOF'
+cat > "$WORK/rsh" <<'EOF'
 #!/bin/sh
 printf 'ARGV:'
 for a in "$@"; do printf '%s|' "$a"; done
 printf '\n'
 EOF
-chmod +x "$WORK/fake-rsh"
-out=$(DSH_REMOTE_CMD="$WORK/fake-rsh" "$DSH" -6 -w '::1' true 2>&1 </dev/null || true)
+chmod +x "$WORK/rsh"
+out=$(DSH_REMOTE_CMD="$WORK/rsh" "$DSH" -6 -w '::1' true 2>&1 </dev/null || true)
 printf '%s\n' "$out" | grep -qi 'cannot enforce' || {
 	echo "rsh -6: expected a 'cannot enforce' refusal, got '$out'"; exit 1; }
 case "$out" in

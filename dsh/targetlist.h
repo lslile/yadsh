@@ -135,4 +135,23 @@ void	 read_list_file(struct strbuf *sb, const char *path, const char *what);
  */
 char	*default_group_path(const char *subdir, const char *compiled_default);
 
+/*
+ * Classify a remote-shell or remote-copy program by its BASENAME (the final
+ * path component), so a directory component can never decide the match -- e.g.
+ * /home/sshuser/bin/rsh is rsh, not ssh.  These back the dialect parsers'
+ * transport decisions: the ssh-only "-p" port flag and "-4"/"-6" family flag,
+ * the scp "-P"/"-4"/"-6" copy flags, and the rsync copy mode.
+ *
+ * ssh and scp are matched EXACTLY (basename == "ssh" / "scp").  The port- and
+ * family-flag handling is a yadsh extension with no IBM dsh precedent, so an
+ * unrecognised program is treated as non-enforcing -- as rsh/rcp are -- rather
+ * than guessed at from a loose match.  rsync is matched by the basename
+ * CONTAINING "rsync", honouring the one name rule the AIX DSM dsh spec defines
+ * ("if path contains rsync ...") while still ignoring directory components.
+ * A NULL program is none of them.
+ */
+int	 prog_is_ssh(const char *prog);
+int	 prog_is_scp(const char *prog);
+int	 prog_is_rsync(const char *prog);
+
 #endif /* _targetlist_h */

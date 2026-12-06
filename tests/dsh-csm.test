@@ -19,8 +19,8 @@ unset DSH_LIST WCOLL DSH_NODEGROUP_PATH DSH_REMOTE_CMD DSH_REMOTE_OPTS \
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-# argv-dumping fake remote shell (name contains "ssh" so a :port flag is offered).
-SSH="$WORK/fake-ssh"
+# argv-dumping fake remote shell (basename exactly "ssh" so a :port flag is offered).
+SSH="$WORK/ssh"
 cat > "$SSH" <<'EOF'
 #!/bin/sh
 printf 'ARGV:'

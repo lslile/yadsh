@@ -497,8 +497,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	/* Targets resolve as [user@]host[:port] (member model); a :port needs an
 	 * ssh-style port flag, else a :port target is refused fail-loud. */
 	inv->addr_fields = 1;
-	inv->rsh_port_opt = (strstr(rsh, "ssh") != (char *)NULL)
-	    ? (char *)"-p" : (char *)NULL;
+	inv->rsh_port_opt = prog_is_ssh(rsh) ? (char *)"-p" : (char *)NULL;
 
 	/*
 	 * T23: -4/-6 forces the address family.  The resolver uses it only to
@@ -507,7 +506,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * remote shell -4/-6.  A non-ssh shell has no such flag and cannot enforce
 	 * it, so reject that combination rather than connect over the wrong one.
 	 */
-	if (addr_family != AF_UNSPEC && strstr(rsh, "ssh") != (char *)NULL)
+	if (addr_family != AF_UNSPEC && prog_is_ssh(rsh))
 		fam_flag = (addr_family == AF_INET) ? "-4" : "-6";
 	else if (addr_family != AF_UNSPEC)
 	{

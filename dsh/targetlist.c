@@ -40,6 +40,41 @@
 
 #define NODERANGE_CAP	100000		/* guard against runaway [1-N] blowups */
 
+/*
+ * Return the basename (final path component) of prog: a pointer into prog just
+ * past its last '/', or prog itself if it has none.  A reentrant, non-mutating
+ * stand-in for libgen basename(3) (which may rewrite its argument).  prog must
+ * be non-NULL.
+ */
+static const char *
+prog_base(const char *prog)
+{
+	const char	*slash = strrchr(prog, '/');
+
+	return (slash != (const char *)NULL) ? slash + 1 : prog;
+}
+
+int
+prog_is_ssh(const char *prog)
+{
+	return (prog != (const char *)NULL
+	    && strcmp(prog_base(prog), "ssh") == 0);
+}
+
+int
+prog_is_scp(const char *prog)
+{
+	return (prog != (const char *)NULL
+	    && strcmp(prog_base(prog), "scp") == 0);
+}
+
+int
+prog_is_rsync(const char *prog)
+{
+	return (prog != (const char *)NULL
+	    && strstr(prog_base(prog), "rsync") != (const char *)NULL);
+}
+
 void
 sb_add(struct strbuf *sb, const char *name)
 {
