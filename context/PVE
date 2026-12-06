@@ -20,6 +20,7 @@
 
 import configparser
 import fnmatch
+import ipaddress
 import json
 import os
 import re
@@ -42,12 +43,31 @@ PROG = (os.environ.get("YADSH_CONTEXT_NAME")
 # A resolved endpoint becomes an argv word for the remote shell and one line of
 # the helper's protocol output, so every component is validated before it is
 # emitted: an API-supplied guest or node name is untrusted.  A host must look
-# like a hostname or IPv4 literal and must not begin with '-' (which the remote
-# shell would read as an option); a user is a conservative login token; a port
-# is digits.  This blocks a crafted VM name from injecting a newline (an extra
-# target), an '@' or ':port' (a different login/port), or an ssh option.
+# like a hostname, an IPv4 literal, or an IPv6 literal, and must not begin with
+# '-' (which the remote shell would read as an option); a user is a conservative
+# login token; a port is digits.  This blocks a crafted VM name from injecting a
+# newline (an extra target), an '@' or ':port' (a different login/port), or an
+# ssh option.  An IPv6 literal is emitted in brackets ([addr] / [addr]:port) so
+# its colons are not read as a port or context separator downstream (T23).
 _HOST_RE = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?")
 _USER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+# An IPv6 literal, with an optional %zone whose characters are restricted to a
+# safe interface-name set.  This charset gate runs BEFORE ipaddress parsing so a
+# crafted API name cannot smuggle a newline or ']' through a scope id (Python's
+# ipaddress accepts arbitrary scope-id bytes), which would otherwise inject an
+# extra protocol line / target.
+_IP6_RE = re.compile(r"[0-9A-Fa-f:.]+(?:%[A-Za-z0-9._-]+)?")
+
+
+def _is_ipv6_literal(host):
+    if not host or not _IP6_RE.fullmatch(host):
+        return False
+    try:
+        return isinstance(ipaddress.ip_address(host), ipaddress.IPv6Address)
+    except ValueError:
+        return False
 
 
 def die(msg):
@@ -60,7 +80,7 @@ def warn(msg):
 
 
 def valid_endpoint(host, user, port):
-    if not host or not _HOST_RE.fullmatch(host):
+    if not host or not (_HOST_RE.fullmatch(host) or _is_ipv6_literal(host)):
         return False
     if user is not None and not _USER_RE.fullmatch(user):
         return False
@@ -389,7 +409,10 @@ def endpoint(res, is_node, sect, tagmap, sel_user):
     else:
         host = res.get("name") or res.get("node")
         suffix = sect.get("domain")
-        if suffix and host and "." not in host:
+        # An IPv6 literal has no dot but must never take a domain suffix (that
+        # would make it an invalid name and drop the guest); only short
+        # hostnames get the cluster domain appended.
+        if suffix and host and "." not in host and not _is_ipv6_literal(host):
             host = host + "." + suffix.strip(".")
     if not host:
         return None
@@ -415,7 +438,9 @@ def endpoint(res, is_node, sect, tagmap, sel_user):
         warn("skipping resource with an unsafe name/user/port: %r"
              % (res.get("name") or res.get("node")))
         return None
-    line = host
+    # Bracket an IPv6 literal ([addr]) so a following :port and the host's own
+    # colons stay distinct downstream; a hostname/IPv4 literal is emitted bare.
+    line = "[%s]" % host if _is_ipv6_literal(host) else host
     if user:
         line = "%s@%s" % (user, line)
     if port:

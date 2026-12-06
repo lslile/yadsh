@@ -261,23 +261,42 @@ yp_expand(const char *domain, const char *group,
 #endif /* HAVE_YP */
 
 char *
-resolv_host(char *name)
+resolv_host(char *name, int family)
 {
-	struct hostent		 *hp;
-	struct sockaddr_in	 addr;
+	static char		 canon[NI_MAXHOST];
+	struct addrinfo		 hints,
+				*res;
+	int			 rc;
 
 	if (!name || *name == '\0' || *name == '@')
 		return (char *)NULL;
 
-	memset((char *)&addr, '\0', sizeof(addr));
-	if (inet_aton(name, &addr.sin_addr) == 1) {
-		return name;
-	} else {
-		if ((hp = gethostbyname(name)) == NULL)
-			return (char *)NULL;
-	}
+	/*
+	 * T23: resolve with getaddrinfo() so IPv4 and IPv6 literals and A/AAAA
+	 * names all work, and so -4/-6 can force a family.  family is AF_UNSPEC
+	 * (accept whichever address exists -- the system's own preference, via
+	 * gai.conf, still orders what ssh later picks), AF_INET (-4), or
+	 * AF_INET6 (-6).  A forced family with no matching address makes
+	 * getaddrinfo fail, so this returns NULL and the caller reports it
+	 * fail-loud as an unknown host, exactly as before.  AI_CANONNAME keeps
+	 * the old gethostbyname() behaviour of connecting by the canonical name;
+	 * a numeric literal is returned unchanged with no DNS query.
+	 */
+	memset((char *)&hints, '\0', sizeof(hints));
+	hints.ai_family = family;
+	hints.ai_socktype = SOCK_STREAM;
+	hints.ai_flags = AI_CANONNAME;
 
-	return hp->h_name;
+	if ((rc = getaddrinfo(name, (const char *)NULL, &hints, &res)) != 0)
+		return (char *)NULL;
+
+	if (res->ai_canonname != (char *)NULL)
+		snprintf(canon, sizeof(canon), "%s", res->ai_canonname);
+	else
+		snprintf(canon, sizeof(canon), "%s", name);
+
+	freeaddrinfo(res);
+	return canon;
 }
 
 char **

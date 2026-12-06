@@ -8,14 +8,14 @@ if DIALECT_DSM
 dsh_binary = dsh.dsm
 dialect_TESTS = dsh-dsm.test dsh-dsm-notify.test dsh-dsm-filedist.test \
 		dsh-dsm-context.test dsh-dsm-memberaddr.test dsh-dsm-loader.test \
-		dsh-dsm-device.test context-pve.test
+		dsh-dsm-device.test dsh-dsm-ipv6.test context-pve.test
 else
 if DIALECT_CSM
 dsh_binary = dsh.csm
-dialect_TESTS = dsh-csm.test
+dialect_TESTS = dsh-csm.test dsh-csm-ipv6.test
 else
 dsh_binary = dsh.pssp
-dialect_TESTS = dsh.test dsh-interactive.test
+dialect_TESTS = dsh.test dsh-interactive.test dsh-pssp-ipv6.test
 endif
 endif
 
@@ -75,5 +75,6 @@ TESTS = dshbak.test $(dialect_TESTS)
 EXTRA_DIST = dshbak.test dsh.test dsh-interactive.test dsh-dsm.test \
 	     dsh-dsm-notify.test dsh-dsm-filedist.test dsh-dsm-context.test \
 	     dsh-dsm-memberaddr.test dsh-dsm-loader.test dsh-dsm-device.test \
+	     dsh-dsm-ipv6.test dsh-csm-ipv6.test dsh-pssp-ipv6.test \
 	     context-pve.test dsh-csm.test \
 	     notify-pty.py fake-rcmd netgroup_null.c netgroup_yp.c

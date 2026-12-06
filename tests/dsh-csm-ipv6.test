@@ -1,0 +1,77 @@
+#!/bin/sh
+# dsh.csm (CSM dialect) T23: IPv6 and -4/-6.  CSM shares the member model and the
+# resolver with DSM, but its -n tokenizer has no context grammar, so a full
+# [user@][addr]:port literal works directly on the -n command line.  The remote
+# shell is a fake that prints its argv.
+set -e
+
+DSH=${DSH:-../dsh/dsh.csm}
+
+export DSH_PATH=''
+unset LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY \
+      LC_NUMERIC LC_TIME LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE \
+      LC_MEASUREMENT LC_IDENTIFICATION 2>/dev/null || true
+unset DSH_REMOTE_CMD DSH_REMOTE_OPTS
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+cat > "$WORK/fake-ssh" <<'EOF'
+#!/bin/sh
+printf 'ARGV:'
+for a in "$@"; do printf '%s|' "$a"; done
+printf '\n'
+EOF
+chmod +x "$WORK/fake-ssh"
+SSH="$WORK/fake-ssh"
+
+run() {		# run <dsh args...> -> the ARGV: line (sans host tag)
+	"$DSH" -r "$SSH" "$@" 2>/dev/null | sed -n 's/.*ARGV://p'
+}
+
+if ! run -6 -n '[::1]' true | grep -q '::1'; then
+	echo "dsh-csm-ipv6: no IPv6 resolution available; skipping"
+	exit 77
+fi
+
+# -- -6 injects ssh -6 ; [::1]:2222 splits host and port. ----------------------
+a=$(run -6 -n '[::1]:2222' true)
+case "$a" in
+  -6\|-p\|2222\|::1\|true\|) : ;;
+  *) echo "[::1]:2222 -6: expected '-6|-p|2222|::1|true|', got '$a'"; exit 1;; esac
+
+# -- user@[addr]:port works on the CSM -n command line (no context grammar). ---
+a=$(run -6 -n 'bob@[::1]:22' true)
+case "$a" in
+  -6\|-l\|bob\|-p\|22\|::1\|true\|) : ;;
+  *) echo "bob@[::1]:22: expected '-6|-l|bob|-p|22|::1|true|', got '$a'"; exit 1;; esac
+
+# -- default (no flag) passes no family flag. ----------------------------------
+a=$(run -n '[::1]' true)
+case "$a" in
+  *-6*|*-4*) echo "default: unexpected family flag: $a"; exit 1;; esac
+case "$a" in
+  ::1\|true\|) : ;;
+  *) echo "default [::1]: expected '::1|true|', got '$a'"; exit 1;; esac
+
+# -- forced family mismatch fails loud (reported on stdout; run still exits 0). -
+out=$("$DSH" -r "$SSH" -4 -n '[::1]' true 2>&1 || true)
+printf '%s\n' "$out" | grep -qi 'unknown host' || {
+	echo "-4 on IPv6-only: expected 'unknown host', got '$out'"; exit 1; }
+
+# -- a forced family on a non-ssh remote shell is refused (no -4/-6 flag). -----
+cat > "$WORK/fake-rsh" <<'EOF'
+#!/bin/sh
+printf 'ARGV:'
+for a in "$@"; do printf '%s|' "$a"; done
+printf '\n'
+EOF
+chmod +x "$WORK/fake-rsh"
+out=$("$DSH" -r "$WORK/fake-rsh" -6 -n '[::1]' true 2>&1 </dev/null || true)
+printf '%s\n' "$out" | grep -qi 'cannot enforce' || {
+	echo "rsh -6: expected a 'cannot enforce' refusal, got '$out'"; exit 1; }
+case "$out" in
+  *ARGV:*) echo "rsh -6: must not exec a non-ssh shell under -6: $out"; exit 1;;
+esac
+
+echo "dsh-csm-ipv6: OK"

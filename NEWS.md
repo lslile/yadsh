@@ -24,6 +24,18 @@ PSSP-only codebase:
   reactor): portable off Linux, no watchdog or hot-spin, and race-free
   per-host output under a single stdout lock.
 
+### Networking
+- IPv6 across all three dialects: hostnames and literals resolve over IPv4 or
+  IPv6 (via `getaddrinfo`), following the system's own preference by default.
+  `-4`/`-6` force a family — resolution requires an address in it (else the
+  target is reported unknown and skipped), and the matching `-4`/`-6` flag is
+  passed to an `ssh`-family transport so it forces the family on the wire. A
+  non-`ssh` transport (`rsh`/`rcp`) has no such flag and cannot enforce the
+  family, so `-4`/`-6` with one is refused rather than connecting over the
+  wrong family. An IPv6 literal target is written in brackets, `[address]` or
+  `[address]:port` (DSM/CSM; PSSP uses a bare literal), and the `scp`/`rsync`
+  copy destination brackets it automatically.
+
 ### dshbak
 - Reimplemented in C — no more Perl or `Digest::MD5` dependency. `-c` coalesces
   identical output; `-x` gives a compact `host: line` form; headers size to the

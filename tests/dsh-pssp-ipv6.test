@@ -1,0 +1,69 @@
+#!/bin/sh
+# dsh.pssp (PSSP dialect) T23: IPv6 and -4/-6.  PSSP does not parse the
+# [user@]host[:port] member grammar (no brackets, no per-target port), so an
+# IPv6 target is a bare literal (e.g. ::1); -4/-6 still force the resolver family
+# and, for an ssh-family transport (RCMD_PGM=secrshell, or a DSH_REMOTE_CMD whose
+# path contains "ssh"), inject the matching flag.  The remote shell is a fake
+# that prints its argv.
+set -e
+
+DSH=${DSH:-../dsh/dsh.pssp}
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+cat > "$WORK/fake-ssh" <<'EOF'
+#!/bin/sh
+printf 'ARGV:'
+for a in "$@"; do printf '%s|' "$a"; done
+printf '\n'
+EOF
+chmod +x "$WORK/fake-ssh"
+SSH="$WORK/fake-ssh"
+
+# PSSP selects the remote shell by RCMD_PGM + DSH_REMOTE_CMD; a path containing
+# "ssh" is treated as ssh-family (offered -4/-6).
+run() {		# run <env RCMD_PGM?> <dsh args...> via the ssh-named fake
+	DSH_REMOTE_CMD="$SSH" "$DSH" "$@" 2>/dev/null | sed -n 's/.*ARGV://p'
+}
+
+if ! run -6 -w '::1' true | grep -q '::1'; then
+	echo "dsh-pssp-ipv6: no IPv6 resolution available; skipping"
+	exit 77
+fi
+
+# -- -6 injects the family flag before a bare IPv6 literal host. ---------------
+a=$(run -6 -w '::1' true)
+case "$a" in
+  -6\|::1\|true\|) : ;;
+  *) echo "-6 ::1: expected '-6|::1|true|', got '$a'"; exit 1;; esac
+
+# -- default (no flag) passes no family flag. ----------------------------------
+a=$(run -w '::1' true)
+case "$a" in
+  *-6*|*-4*) echo "default: unexpected family flag: $a"; exit 1;; esac
+case "$a" in
+  ::1\|true\|) : ;;
+  *) echo "default ::1: expected '::1|true|', got '$a'"; exit 1;; esac
+
+# -- forced family mismatch fails loud (reported on stdout; run still exits 0). -
+out=$(DSH_REMOTE_CMD="$SSH" "$DSH" -4 -w '::1' true 2>&1 || true)
+printf '%s\n' "$out" | grep -qi 'unknown host' || {
+	echo "-4 on IPv6-only: expected 'unknown host', got '$out'"; exit 1; }
+
+# -- a forced family on a non-ssh remote shell is refused (no -4/-6 flag). -----
+cat > "$WORK/fake-rsh" <<'EOF'
+#!/bin/sh
+printf 'ARGV:'
+for a in "$@"; do printf '%s|' "$a"; done
+printf '\n'
+EOF
+chmod +x "$WORK/fake-rsh"
+out=$(DSH_REMOTE_CMD="$WORK/fake-rsh" "$DSH" -6 -w '::1' true 2>&1 </dev/null || true)
+printf '%s\n' "$out" | grep -qi 'cannot enforce' || {
+	echo "rsh -6: expected a 'cannot enforce' refusal, got '$out'"; exit 1; }
+case "$out" in
+  *ARGV:*) echo "rsh -6: must not exec a non-ssh shell under -6: $out"; exit 1;;
+esac
+
+echo "dsh-pssp-ipv6: OK"

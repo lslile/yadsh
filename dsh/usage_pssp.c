@@ -38,7 +38,8 @@ usage(char *program)
         printf("       %s [-h] [-V]\n", name);
         printf("       %s [-i] [-v] [-c] [-t csh|tcsh|sh|ksh] [-d] [-D] [-l login_name]\n", name);
         printf("           [-w {host_name|@netgroup[,...] | -} [-f fanout_value]\n");
-       	printf("           [-o \"flags_and_parms\"] [-Y domain] [command]\n");
+       	printf("           [-o \"flags_and_parms\"] [-Y domain] [-4|-6] [command]\n");
+	printf("  -4/-6: force IPv4/IPv6; otherwise the system default is used.\n");
 
 	free(prog);
 	prog = (char *)NULL;

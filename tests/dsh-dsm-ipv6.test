@@ -1,0 +1,152 @@
+#!/bin/sh
+# dsh.dsm (DSM dialect) T23: IPv6 support and -4/-6 family selection.
+#
+# Covers: the bracketed [addr]/[addr]:port literal grammar and user@ prefix in
+# both -n targets and DSH group-file lines; the -6/-4 flag injected into the
+# ssh-family remote-shell template (and NOT a non-ssh one); a forced family with
+# no matching address failing loud; the scp/rsync copy destination bracketing an
+# IPv6 literal; and the default (no flag) leaving the transport untouched.
+#
+# The remote shell and copy program are replaced by fakes that print/record
+# their argv, so we assert exactly what dsh would exec.  The port/family flags
+# are offered only for an ssh-family path (strstr "ssh"), so the ssh fake is
+# named with "ssh" in it.
+set -e
+
+DSH=${DSH:-../dsh/dsh.dsm}
+
+# Keep the parser from inserting locale/PATH setup words between the host and
+# the command, so the argv tail is exactly [flags] host cmd.
+export DSH_PATH=''
+unset LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY \
+      LC_NUMERIC LC_TIME LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE \
+      LC_MEASUREMENT LC_IDENTIFICATION 2>/dev/null || true
+unset DSH_NODE_RSH DSH_NODE_OPTS DSH_NODE_RCP
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# Fake remote shells: one whose path contains "ssh" (so dsh offers -p and
+# -4/-6), one that does not (to prove no family flag is passed to e.g. rsh).
+for f in fake-ssh fake-rsh; do
+	cat > "$WORK/$f" <<'EOF'
+#!/bin/sh
+printf 'ARGV:'
+for a in "$@"; do printf '%s|' "$a"; done
+printf '\n'
+EOF
+	chmod +x "$WORK/$f"
+done
+SSH="$WORK/fake-ssh"
+RSH="$WORK/fake-rsh"
+
+run() {		# run <fake> <dsh args...> -> the ARGV: line (sans host tag)
+	fake="$1"; shift
+	"$DSH" -r "$fake" "$@" 2>/dev/null | sed -n 's/.*ARGV://p'
+}
+
+# Skip cleanly where the host cannot resolve an IPv6 loopback literal (e.g. a
+# build environment with IPv6 fully disabled): the feature is still correct,
+# there is just nothing to resolve against here.
+if ! run "$SSH" -6 -n '[::1]' true | grep -q '::1'; then
+	echo "dsh-dsm-ipv6: no IPv6 resolution available; skipping"
+	exit 77
+fi
+
+# -- -6 injects "ssh -6" and a bare [::1] becomes the host, no port. -----------
+a=$(run "$SSH" -6 -n '[::1]' true)
+case "$a" in
+  -6\|::1\|true\|) : ;;
+  *) echo "[::1] -6: expected '-6|::1|true|', got '$a'"; exit 1;; esac
+
+# -- [::1]:2222 -> ssh -6 -p 2222 ::1 (brackets stripped, port split). ---------
+a=$(run "$SSH" -6 -n '[::1]:2222' true)
+case "$a" in
+  -6\|-p\|2222\|::1\|true\|) : ;;
+  *) echo "[::1]:2222 -6: expected '-6|-p|2222|::1|true|', got '$a'"; exit 1;; esac
+
+# -- default (no -4/-6) passes no family flag. --------------------------------
+a=$(run "$SSH" -n '[::1]' true)
+case "$a" in
+  *-6*|*-4*) echo "default: unexpected family flag: $a"; exit 1;; esac
+case "$a" in
+  ::1\|true\|) : ;;
+  *) echo "default [::1]: expected '::1|true|', got '$a'"; exit 1;; esac
+
+# -- a forced family on a non-ssh remote shell is refused. --------------------
+# rsh has no -4/-6 flag, and dsh hands the transport a name (not a resolved
+# address), so a forced family could not be enforced on the wire.  dsh fails
+# loud rather than connect over the wrong family, and never execs the shell.
+out=$("$DSH" -r "$RSH" -6 -n '[::1]' true 2>&1 </dev/null || true)
+printf '%s\n' "$out" | grep -qi 'cannot enforce' || {
+	echo "rsh -6: expected a 'cannot enforce' refusal, got '$out'"; exit 1; }
+case "$out" in
+  *ARGV:*) echo "rsh -6: must not exec a non-ssh shell under -6: $out"; exit 1;;
+esac
+
+# -- but a non-ssh remote shell with NO forced family still runs normally. -----
+a=$(run "$RSH" -n '[::1]' true)
+case "$a" in
+  ::1\|true\|) : ;;
+  *) echo "rsh default: expected '::1|true|', got '$a'"; exit 1;; esac
+
+# -- an explicit DSH: context carrying a user@[addr]:port literal strips the
+#    context and routes the endpoint to the member parser (its colons are not a
+#    context separator behind the user@ prefix). -------------------------------
+a=$(run "$SSH" -6 -n 'DSH:bob@[::1]:22' true)
+case "$a" in
+  -6\|-l\|bob\|-p\|22\|::1\|true\|) : ;;
+  *) echo "DSH:bob@[::1]:22: expected '-6|-l|bob|-p|22|::1|true|', got '$a'"; exit 1;; esac
+
+# -- group-file user@[addr]:port emits -l user, -p port, bare host. ------------
+GD="$WORK/groups"; mkdir -p "$GD"
+printf 'bob@[::1]:2200\n' > "$GD/both6"
+a=$(DSH_NODEGROUP_PATH="$GD" run "$SSH" -6 -N both6 true)
+case "$a" in
+  -6\|-l\|bob\|-p\|2200\|::1\|true\|) : ;;
+  *) echo "user@[::1]:port: expected '-6|-l|bob|-p|2200|::1|true|', got '$a'"; exit 1;; esac
+
+# -- user@[addr]:port on the -n command line (not just group files): the
+#    bracket literal is recognized even behind a user@ prefix, so its colons are
+#    not read as a CONTEXT:selector separator. ----------------------------------
+a=$(run "$SSH" -6 -n 'bob@[::1]:22' true)
+case "$a" in
+  -6\|-l\|bob\|-p\|22\|::1\|true\|) : ;;
+  *) echo "-n bob@[::1]:22: expected '-6|-l|bob|-p|22|::1|true|', got '$a'"; exit 1;; esac
+
+# -- a forced family with no matching address fails loud (::1 has no IPv4). ----
+# A target that resolves to no address in the forced family is reported as an
+# unknown host (a per-target line on stdout) and skipped; the run still exits 0,
+# so capture combined output and assert the diagnostic, not the exit status.
+out=$("$DSH" -r "$SSH" -4 -n '[::1]' true 2>&1 || true)
+printf '%s\n' "$out" | grep -qi 'unknown host' || {
+	echo "-4 on IPv6-only: expected 'unknown host', got '$out'"; exit 1; }
+
+# -- noderange expansion still works (regression: [ ] without a colon). --------
+# node[1-2] has no colon inside the brackets, so it must still expand to node1,
+# node2 (which then report unknown host here); an IPv6-literal misdetection would
+# instead treat "node[1-2]" as one literal.
+out=$("$DSH" -r "$SSH" -n 'node[1-2]' true 2>&1 || true)
+printf '%s\n' "$out" | grep -q 'node1' || {
+	echo "noderange: expected node1 in expansion, got '$out'"; exit 1; }
+printf '%s\n' "$out" | grep -q 'node2' || {
+	echo "noderange: expected node2 in expansion, got '$out'"; exit 1; }
+
+# -- the scp copy destination brackets an IPv6 literal ([::1]:/path). ----------
+: > "$WORK/copyargv"
+cat > "$WORK/scp" <<EOF
+#!/bin/sh
+echo "SCP: \$*" >> "$WORK/copyargv"
+EOF
+chmod +x "$WORK/scp"
+printf 'echo hi\n' > "$WORK/script.sh"
+DSH_NODE_RCP="$WORK/scp" "$DSH" -r "$SSH" -s -6 -n '[::1]' -e "$WORK/script.sh" \
+    >/dev/null 2>&1 || true
+grep -q '\[::1\]:' "$WORK/copyargv" || {
+	echo "scp dest: expected a bracketed [::1]: destination, got:"; \
+	cat "$WORK/copyargv"; exit 1; }
+grep -q 'SCP: -6 ' "$WORK/copyargv" || {
+	echo "scp -6: expected -6 in the copy argv, got:"; \
+	cat "$WORK/copyargv"; exit 1; }
+
+echo "dsh-dsm-ipv6: OK"

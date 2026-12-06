@@ -133,18 +133,29 @@ run_one_copy(const struct invocation *inv, const struct member *m,
 	const char	*popt  = (m->port != (char *)NULL) ? inv->copy_port_opt
 			       : (char *)NULL;
 	int		 pextra = popt ? 2 : 0;
+	/*
+	 * T23: scp/rsync split the dest on the FIRST colon of host:remote, so an
+	 * IPv6 literal host (the only host form that itself contains a colon) must
+	 * be bracketed -- user@[2001:db8::5]:/path -- or its address colons would
+	 * be read as the host:path separator.  A hostname/IPv4 literal is left
+	 * bare.  The remote-shell argv needs no brackets (the host is a bare word
+	 * there, not colon-joined), so this is copy-dest only.
+	 */
+	int		 hbr = (strchr(host, ':') != (char *)NULL);
+	const char	*ob = hbr ? "[" : "";
+	const char	*cb = hbr ? "]" : "";
 
 	errbuf[0] = '\0';
 
-	/* dest = [user@]host:remote */
+	/* dest = [user@][host]:remote (host bracketed when an IPv6 literal) */
 	dn = (euser ? strlen(euser) + 1 : 0)
-	    + strlen(host) + 1 + strlen(remote) + 1;
+	    + (hbr ? 2 : 0) + strlen(host) + 1 + strlen(remote) + 1;
 	if ((dest = (char *)malloc(dn)) == (char *)NULL)
 		return -1;
 	if (euser)
-		snprintf(dest, dn, "%s@%s:%s", euser, host, remote);
+		snprintf(dest, dn, "%s@%s%s%s:%s", euser, ob, host, cb, remote);
 	else
-		snprintf(dest, dn, "%s:%s", host, remote);
+		snprintf(dest, dn, "%s%s%s:%s", ob, host, cb, remote);
 
 	/* av = copy prefix [+ port flag] + local file + destination + NULL */
 	if ((av = (char **)malloc((inv->copy_argc + pextra + 3) * sizeof(*av)))

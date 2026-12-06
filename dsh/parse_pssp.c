@@ -76,6 +76,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	char		*lflag = (char *)NULL,	/* -l login name */
 			*oflag = (char *)NULL,	/* -o remote flags */
 			*wflag = (char *)NULL;	/* -w collective spec */
+	int		 addr_family = AF_UNSPEC;	/* -4/-6 (T23) */
+	const char	*fam_flag = (char *)NULL;	/* "-4"/"-6" for ssh, else NULL */
 
 #if defined(RLIMIT_NOFILE) || defined(RLIMIT_NPROC)
 	struct rlimit	 rl;
@@ -96,7 +98,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * rather than parsed as dsh options.  Without it, getopt permutes argv
 	 * and would reject the remote command's flags.
 	 */
-	while ((ch = getopt(argc, argv, "+qhVivct:dDl:w:f:o:Y:")) != -1)
+	while ((ch = getopt(argc, argv, "+qhVivct:dDl:w:f:o:Y:46")) != -1)
 	{
 		switch(ch)
 		{
@@ -122,6 +124,13 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				break;
 			case 'c':
 				inv->all = 1;
+				break;
+			case '4':
+				/* -4/-6: force the address family; last wins. */
+				addr_family = AF_INET;
+				break;
+			case '6':
+				addr_family = AF_INET6;
 				break;
 			case 't':
 				if (!strcmp(optarg, "sh") || !strcmp(optarg, "ksh"))
@@ -240,7 +249,30 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	debug_msg("DSH_REMOTE_CMD = %s\n", dsh_remote_cmd);
 	debug_msg("RCMD_PGM = %s\n", rcmd_pgm);
 
+	/*
+	 * T23: -4/-6 forces the address family.  The resolver (resolv_host) uses
+	 * it only to FILTER the target set -- dsh hands the transport a name, not
+	 * a resolved address, and the transport resolves again itself.  The family
+	 * is forced on the wire only by telling an ssh-family remote shell -4/-6;
+	 * a non-ssh shell (rsh) has no such flag and cannot enforce it, so reject
+	 * that combination rather than connect over the wrong one.  PSSP does not
+	 * parse [user@]host[:port] (addr_fields stays 0), so a bare IPv6 literal
+	 * works but the bracket/port forms are DSM/CSM only.
+	 */
+	if (addr_family != AF_UNSPEC
+	    && strstr(dsh_remote_cmd, "ssh") != (char *)NULL)
+		fam_flag = (addr_family == AF_INET) ? "-4" : "-6";
+	else if (addr_family != AF_UNSPEC)
+	{
+		print_error("-4/-6 forces the address family, but the remote shell "
+		    "'%s' is not ssh and cannot enforce it\n", dsh_remote_cmd);
+		exit(1);
+	}
+	inv->addr_family = addr_family;
+
 	push_remote_argv(inv, dsh_remote_cmd);
+	if (fam_flag != (char *)NULL)		/* T23: ssh -4/-6 */
+		push_remote_argv(inv, (char *)fam_flag);
 
 	inv->hn_method = (envp = getenv("HN_METHOD")) ? envp : "initial_hostname";
 	if (strcmp(inv->hn_method, "initial_hostname") &&

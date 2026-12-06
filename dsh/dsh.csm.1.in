@@ -58,6 +58,7 @@
 .Op Fl W | Fl Fl noFileWriting
 .Op Fl Fl log Ar file
 .Op Fl Fl noLogging
+.Op Fl 4 | Fl 6
 .Op command
 .Sh DESCRIPTION
 .Nm
@@ -278,6 +279,26 @@ Disable logging even if
 or
 .Ev DSH_LOG
 is set.
+.It Fl 4 , Fl 6
+Force the address family: resolve targets as IPv4
+.Pq Fl 4
+or IPv6
+.Pq Fl 6
+only, and pass the matching
+.Fl 4 Ns / Ns Fl 6
+flag to an
+.Xr ssh 1 Ns -family
+remote shell so it forces the family on the wire.  A non-
+.Xr ssh 1 Ns -family
+remote shell has no such flag and cannot force the family, so
+.Fl 4 Ns / Ns Fl 6
+is refused with one.  With neither flag the system default is used; a target
+with no address in the forced family is reported as an unknown host and skipped.
+Write
+an IPv6 literal target in brackets,
+.Ar [address]
+or
+.Ar [address]:port .
 .It Fl q
 Show the resolved configuration (remote shell, fanout, timeout, syntax, group
 path, list files) and exit.  Must be given alone.

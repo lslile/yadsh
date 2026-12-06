@@ -39,8 +39,10 @@ usage(char *program)
 	printf("           [-f fanout] [-t timeout] [-s] [-v] [-z] [-c]\n");
 	printf("           [-Q] [-F output_dir] [--log file] [-m] [-T] [-L]\n");
 	printf("           [-l user] [-o \"node_options\"] [-r node_remote_shell]\n");
-	printf("           [-S csh|tcsh|sh|ksh] [-X [env_list]]\n");
+	printf("           [-S csh|tcsh|sh|ksh] [-X [env_list]] [-4|-6]\n");
 	printf("           [-e] [-E environment_file] [command]\n");
+	printf("  -4/-6: force IPv4/IPv6; otherwise the system default is used.\n");
+	printf("         An IPv6 literal target uses [addr] or [addr]:port.\n");
 
 	free(prog);
 	prog = (char *)NULL;

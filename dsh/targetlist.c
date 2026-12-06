@@ -116,6 +116,21 @@ expand_token(struct strbuf *sb, const char *token)
 	char		*spec, *item, *save;
 	char		 name[1024];
 
+	/*
+	 * T23: a bracketed span whose content holds a ':' is an IPv6 literal
+	 * ([addr], [addr]:port, or user@[addr]:port), not a prefix[lo-hi] node
+	 * range (range content is digits, dashes and commas, never a colon).  Add
+	 * the whole token verbatim; collective_add_member strips the brackets and
+	 * splits any user/port.  A bracket without a colon inside is a node range
+	 * and falls through to the expansion below, unchanged.
+	 */
+	if (lb != NULL && rb != NULL && rb > lb
+	    && memchr(lb + 1, ':', (size_t)(rb - lb - 1)) != (void *)NULL)
+	{
+		sb_add(sb, token);
+		return;
+	}
+
 	if (lb == NULL || rb == NULL || rb < lb)
 	{
 		sb_add(sb, token);		/* no range: literal */

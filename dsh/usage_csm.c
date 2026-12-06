@@ -39,7 +39,9 @@ usage(char *program)
 	printf("           [-f fanout] [-t timeout] [-S csh|ksh] [-s] [-v] [-z] [-c] [-i]\n");
 	printf("           [-m] [-L] [-l user] [-o \"remote_options\"] [-r remote_shell]\n");
 	printf("           [-R | --reports dir] [--reportName name] [--noReporting]\n");
-	printf("           [-W | --noFileWriting] [--log file] [--noLogging] [command]\n");
+	printf("           [-W | --noFileWriting] [--log file] [--noLogging] [-4|-6] [command]\n");
+	printf("  -4/-6: force IPv4/IPv6; otherwise the system default is used.\n");
+	printf("         An IPv6 literal target uses [addr] or [addr]:port.\n");
 
 	free(prog);
 	prog = (char *)NULL;

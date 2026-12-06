@@ -228,6 +228,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	char		*reportName = NULL;	/* --reportName base */
 	int		 noReporting = 0;	/* --noReporting */
 	int		 Wflag = 0;	/* -W/--noFileWriting */
+	int		 addr_family = AF_UNSPEC;	/* -4/-6 (T23) */
+	const char	*fam_flag = (char *)NULL;	/* "-4"/"-6" for ssh, else NULL */
 
 	/* Resolved settings (env defaults, then flag overrides). */
 	char		*rsh, *node_opts, *dsh_path, *syntax;
@@ -266,6 +268,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		{ "noReporting",   no_argument,       NULL, OPT_NOREPORTING },
 		{ "log",           required_argument, NULL, OPT_LOG },
 		{ "noLogging",     no_argument,       NULL, OPT_NOLOGGING },
+		{ "ipv4",          no_argument,       NULL, '4' },
+		{ "ipv6",          no_argument,       NULL, '6' },
 		{ NULL,            0,                 NULL,  0  }
 	};
 #endif
@@ -277,7 +281,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * the form users type).  -W/-R/-s/-S/etc. follow the CSM man page.
 	 */
 	static const char optstring[] =
-	    "+acf:hil:mn:N:o:qr:R:sS:t:vVw:WzL";
+	    "+acf:hil:mn:N:o:qr:R:sS:t:vVw:WzL46";
 
 	while ((ch =
 #if defined(HAVE_GETOPT_LONG)
@@ -303,6 +307,13 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				break;
 			case 'a':
 				aflag = 1;
+				break;
+			case '4':
+				/* -4/-6: force the address family; last wins. */
+				addr_family = AF_INET;
+				break;
+			case '6':
+				addr_family = AF_INET6;
 				break;
 			case 'f':
 				if (parse_nonneg_int(optarg, &fflag) != 0 ||
@@ -489,6 +500,23 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	inv->rsh_port_opt = (strstr(rsh, "ssh") != (char *)NULL)
 	    ? (char *)"-p" : (char *)NULL;
 
+	/*
+	 * T23: -4/-6 forces the address family.  The resolver uses it only to
+	 * FILTER the target set (dsh hands the transport a name, not a resolved
+	 * address); the family is forced on the wire only by telling an ssh-family
+	 * remote shell -4/-6.  A non-ssh shell has no such flag and cannot enforce
+	 * it, so reject that combination rather than connect over the wrong one.
+	 */
+	if (addr_family != AF_UNSPEC && strstr(rsh, "ssh") != (char *)NULL)
+		fam_flag = (addr_family == AF_INET) ? "-4" : "-6";
+	else if (addr_family != AF_UNSPEC)
+	{
+		print_error("-4/-6 forces the address family, but the remote shell "
+		    "'%s' is not ssh and cannot enforce it\n", rsh);
+		exit(1);
+	}
+	inv->addr_family = addr_family;
+
 	node_opts = oflag ? oflag :
 	    ((envp = getenv("DSH_REMOTE_OPTS")) ? envp : NULL);
 	dsh_path = (envp = getenv("DSH_PATH")) ? envp : DSHPATH_DFLT;
@@ -616,6 +644,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * recorded as login_user rather than baked into the template.
 	 */
 	push_remote_argv(inv, rsh);
+	if (fam_flag != (char *)NULL)		/* T23: ssh -4/-6 */
+		push_remote_argv(inv, (char *)fam_flag);
 	if (node_opts != NULL && *node_opts != '\0')
 	{
 		char	*copy, *t, *save;

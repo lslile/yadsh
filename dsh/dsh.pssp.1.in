@@ -48,6 +48,7 @@
 .Op Fl f Ar fanout_value
 .Op Fl o Dq Ar flags_and_parms
 .Op Fl Y Ar domain
+.Op Fl 4 | Fl 6
 .Op command
 .Sh DESCRIPTION
 .Nm Dsh
@@ -252,6 +253,30 @@ This requires NIS/yp client support at build time
 where it is unavailable, such as EL9 and later, a
 .Fl Y
 to a non-default domain fails with an error.
+.It Fl 4 , Fl 6
+Force the address family: resolve hosts as IPv4
+.Pq Fl 4
+or IPv6
+.Pq Fl 6
+only, and, when the remote shell is
+.Xr ssh 1 Ns -family
+.Pq Ev RCMD_PGM Ns = Ns Li secrshell ,
+pass it the matching
+.Fl 4 Ns / Ns Fl 6
+flag so it forces the family on the wire.  A non-
+.Xr ssh 1 Ns -family
+remote shell
+.Pq Xr rsh 1
+has no such flag and cannot force the family, so
+.Fl 4 Ns / Ns Fl 6
+is refused with one.  With neither flag the system default is used; a host with
+no address in the forced family is reported unknown and skipped.  An IPv6
+literal host is
+written bare
+.Pq e.g. Ar ::1 ;
+the PSSP dialect does not use the bracketed
+.Ar [address]:port
+form.
 .It Op Ar command
 The command to be executed on the hosts in the working collective.
 .El

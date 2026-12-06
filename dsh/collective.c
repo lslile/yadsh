@@ -171,17 +171,19 @@ collective_add_member(const struct invocation *inv, char *name)
 		char	*host = name, *user = (char *)NULL, *port = (char *)NULL;
 
 		/*
-		 * T15: with addr_fields a target is [user@]host[:port] (DSM
+		 * T15/T23: with addr_fields a target is [user@]host[:port] (DSM
 		 * context resolution).  Split off an optional leading user (the
 		 * remote-shell login) and a trailing numeric :port on a private
 		 * copy, leaving host bare for resolution and the output tag.  A
 		 * leading '@' is a netgroup, handled above, so any '@' here
-		 * separates a user.  Only an all-digit suffix after the last
-		 * colon is a port, so a stray colon in a name is left alone.
+		 * separates a user.  An IPv6 literal holds colons of its own, so a
+		 * :port on a literal uses the standard [addr]:port bracket form;
+		 * the brackets are stripped here.  Only an all-digit suffix is a
+		 * port, so a stray colon in a name is left alone.
 		 */
 		if (inv->addr_fields)
 		{
-			char	*at, *colon;
+			char	*at;
 
 			if ((work = strdup(name)) == (char *)NULL)
 			{
@@ -195,22 +197,84 @@ collective_add_member(const struct invocation *inv, char *name)
 				user = work;
 				host = at + 1;
 			}
-			if ((colon = strrchr(host, ':')) != (char *)NULL
-			    && colon[1] != '\0')
+			if (*host == '[')
 			{
-				char	*d;
-				int	 alldig = 1;
+				/*
+				 * Bracketed literal: [addr] or [addr]:port.  The
+				 * brackets exist only to separate a trailing :port
+				 * from the colons inside the literal; strip them so
+				 * the bare address reaches the resolver and tag.
+				 */
+				char	*rb = strchr(host, ']');
 
-				for (d = colon + 1; *d != '\0'; d++)
-					if (*d < '0' || *d > '9')
-					{
-						alldig = 0;
-						break;
-					}
-				if (alldig)
+				if (rb == (char *)NULL)
 				{
-					*colon = '\0';
-					port = colon + 1;
+					if (!inv->quiet)
+						print_host_error(name,
+						    "unterminated '[' in target\n");
+					free(work);
+					return 1;
+				}
+				host++;		/* past '[' */
+				*rb = '\0';	/* drop ']' */
+				if (rb[1] == ':' && rb[2] != '\0')
+				{
+					char	*d;
+					int	 alldig = 1;
+
+					for (d = rb + 2; *d != '\0'; d++)
+						if (*d < '0' || *d > '9')
+						{
+							alldig = 0;
+							break;
+						}
+					if (!alldig)
+					{
+						if (!inv->quiet)
+							print_host_error(name,
+							    "non-numeric port after ']'\n");
+						free(work);
+						return 1;
+					}
+					port = rb + 2;
+				}
+				else if (rb[1] != '\0')
+				{
+					if (!inv->quiet)
+						print_host_error(name,
+						    "junk after ']' in target\n");
+					free(work);
+					return 1;
+				}
+			}
+			else
+			{
+				/*
+				 * Unbracketed.  Exactly one colon with an all-digit
+				 * suffix is host:port (host / IPv4).  More than one
+				 * colon is a bare IPv6 literal with no port -- a port
+				 * on a literal must use the [addr]:port form above.
+				 */
+				char	*first = strchr(host, ':');
+				char	*last  = strrchr(host, ':');
+
+				if (first != (char *)NULL && first == last
+				    && last[1] != '\0')
+				{
+					char	*d;
+					int	 alldig = 1;
+
+					for (d = last + 1; *d != '\0'; d++)
+						if (*d < '0' || *d > '9')
+						{
+							alldig = 0;
+							break;
+						}
+					if (alldig)
+					{
+						*last = '\0';
+						port = last + 1;
+					}
 				}
 			}
 			if (user != (char *)NULL && *user == '\0')
@@ -276,7 +340,7 @@ collective_add_member(const struct invocation *inv, char *name)
 			return 1;
 		}
 
-		if ((reliable = resolv_host(host)) != (char *)NULL)
+		if ((reliable = resolv_host(host, inv->addr_family)) != (char *)NULL)
 		{
 			if ((member = malloc(sizeof(struct member)))
 			    == (struct member *)NULL)

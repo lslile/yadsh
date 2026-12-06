@@ -119,6 +119,18 @@ struct invocation
 	char	 *copy_port_opt;/* copy-program port flag ("-P"), or NULL */
 
 	/*
+	 * T23 address family selection (-4/-6, all three dialects).  AF_UNSPEC
+	 * (the default) obeys the system's own preference: resolution accepts any
+	 * family and the transport is given no family flag.  -4 (AF_INET) / -6
+	 * (AF_INET6) force the family: resolution requires an address in it and
+	 * fails loud otherwise, and, when the transport is ssh-family, the matching
+	 * "-4"/"-6" flag is baked into the reach template(s) so ssh/scp enforce it
+	 * too.  A transport with no family flag (e.g. rsh/rcp) still gets the
+	 * resolver guarantee but cannot be told to force it.
+	 */
+	int	  addr_family;	/* AF_UNSPEC (default), AF_INET (-4), AF_INET6 (-6) */
+
+	/*
 	 * T16 device targets (dsh.dsm -d/-D/-A).  A device is reached by its own
 	 * remote shell and the command is a raw CLI line, so device members use a
 	 * SEPARATE reach template built from the device remote shell and options

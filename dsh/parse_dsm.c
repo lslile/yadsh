@@ -354,6 +354,26 @@ split_context(const char *token, const char **ctxname, size_t *ctxlen)
 	*ctxname = (const char *)NULL;
 	*ctxlen = 0;
 
+	/*
+	 * T23: a context name is a bare word -- it never contains '@', '[' or
+	 * ':'.  So when a '@' or '[' appears *before* the first colon, this token
+	 * is not CONTEXT:selector but a default-context literal endpoint
+	 * ([addr]:port, user@[addr]:port, user@host:port), whose colons must not
+	 * be read as a context separator: clear the separator and fall through to
+	 * the default-context path.  Looking only before the first colon still
+	 * lets an explicit context carry such a selector -- DSH:bob@[::1]:22, or a
+	 * helper's PVE:user@[addr] -- which splits on the real context colon.
+	 */
+	if (colon != (const char *)NULL)
+	{
+		const char	*at = strchr(token, '@');
+		const char	*br = strchr(token, '[');
+
+		if ((at != (const char *)NULL && at < colon)
+		    || (br != (const char *)NULL && br < colon))
+			colon = (const char *)NULL;
+	}
+
 	if (colon == (const char *)NULL)
 	{
 		/* No prefix: resolve through the default context. */
@@ -436,7 +456,8 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment, int mode)
 	while (*p != '\0')
 	{
 		size_t	 len = 0;
-		int	 depth = 0, seen_colon = 0, colon_done = 0;
+		int	 depth = 0, seen_colon = 0, colon_done = 0,
+			 saw_bracket = 0;
 
 		while (*p == ',' || *p == ' ' || *p == '\t' ||
 		    *p == '\r' || *p == '\n')
@@ -448,12 +469,21 @@ add_tokens(struct strbuf *sb, const char *str, int stop_at_comment, int mode)
 		     (*p != ',' || seen_colon))))
 		{
 			if (*p == '[')
+			{
 				depth++;
+				saw_bracket = 1;
+			}
 			else if (*p == ']' && depth > 0)
 				depth--;
-			else if (*p == ':' && depth == 0 && !colon_done)
+			else if (*p == ':' && depth == 0 && !colon_done
+			    && !saw_bracket)
 			{
-				/* First colon = context separator.  A built-in DSH
+				/* First colon = context separator -- but once a '['
+				 * has appeared the token holds an IPv6 bracket literal
+				 * (possibly user@[addr]:port), whose trailing :port
+				 * must stay part of the token and never be read as a
+				 * CONTEXT:selector split (T23).
+				 * A built-in DSH
 				 * selector (a host or group name) never contains a
 				 * comma, so keep splitting there -- DSH:a,DSH:b is
 				 * two targets.  Only a helper context's selector is
@@ -585,6 +615,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	int		 Aflag = 0;	/* -A all device groups (T16) */
 	char		*Oflag = NULL;	/* -O device options (T16) */
 	char		*drflag = NULL;	/* --device-rsh device remote shell (T16) */
+	int		 addr_family = AF_UNSPEC;	/* -4/-6 (T23) */
+	const char	*fam_flag = (char *)NULL;	/* "-4"/"-6" for ssh, else NULL */
 
 	/* Resolved settings (env defaults, then flag overrides). */
 	char		*rsh, *node_opts, *dsh_path, *syntax;
@@ -633,6 +665,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		{ "no-locale",    no_argument,       NULL, 'L' },
 		{ "execute",      no_argument,       NULL, 'e' },
 		{ "environment",  required_argument, NULL, 'E' },
+		{ "ipv4",         no_argument,       NULL, '4' },
+		{ "ipv6",         no_argument,       NULL, '6' },
 		{ "log",          required_argument, NULL, OPT_LOG },
 		{ NULL,           0,                 NULL,  0  }
 	};
@@ -640,7 +674,7 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	/* Leading '+': stop at the first non-option so the remote command's own
 	 * flags (e.g. `dsh.dsm -n h1 ls -l') are not parsed as dsh options. */
 	static const char optstring[] =
-	    "+aAcC:d:D:E:eF:f:hil:mn:N:o:O:qr:sS:t:TvVzLQX::";
+	    "+aAcC:d:D:E:eF:f:hil:mn:N:o:O:qr:sS:t:TvVzLQX::46";
 
 	while ((ch =
 #if defined(HAVE_GETOPT_LONG)
@@ -663,6 +697,14 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 				break;
 			case 'a':
 				aflag = 1;
+				break;
+			case '4':
+				/* -4/-6: force the address family; last wins, like
+				 * ssh.  AF_UNSPEC (the default) obeys system order. */
+				addr_family = AF_INET;
+				break;
+			case '6':
+				addr_family = AF_INET6;
 				break;
 			case 'd':
 				/* -d device list; multiple -d union together. */
@@ -967,6 +1009,21 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	inv->rsh_port_opt = (strstr(rsh, "ssh") != (char *)NULL)
 	    ? (char *)"-p" : (char *)NULL;
 
+	/*
+	 * T23: -4/-6 forces the address family.  The resolver (resolv_host) uses
+	 * it only to FILTER the target set -- a host with no address in the
+	 * family drops out as unknown -- because dsh hands the transport a name,
+	 * not a resolved address, and the transport resolves again itself.  The
+	 * family is actually forced on the wire only by telling an ssh-family
+	 * remote shell "-4"/"-6"; a non-ssh shell (rsh) has no such flag and
+	 * cannot enforce it, so fam_flag stays NULL and such a run is rejected
+	 * below (once the used transports are known) rather than connecting over
+	 * the wrong family.
+	 */
+	if (addr_family != AF_UNSPEC && strstr(rsh, "ssh") != (char *)NULL)
+		fam_flag = (addr_family == AF_INET) ? "-4" : "-6";
+	inv->addr_family = addr_family;
+
 	node_opts = oflag ? oflag :
 	    ((envp = env_get("DSH_NODE_OPTS")) ? envp : NULL);
 	dsh_path = (envp = env_get("DSH_PATH")) ? envp : DSHPATH_DFLT;
@@ -1094,6 +1151,31 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		exit(1);
 	}
 
+	/*
+	 * T23: now that the used transports are known, reject a forced -4/-6 that
+	 * the transport cannot enforce (see the fam_flag note above).  A non-ssh
+	 * node or device remote shell has no family flag, so the family would not
+	 * be forced on the wire -- fail loud rather than connect over the wrong
+	 * one.  (The copy program is checked at its own resolution, below.)
+	 */
+	if (addr_family != AF_UNSPEC)
+	{
+		if (targets.len > 0 && strstr(rsh, "ssh") == (char *)NULL)
+		{
+			print_error("-4/-6 forces the address family, but the node "
+			    "remote shell '%s' is not ssh and cannot enforce it\n",
+			    rsh);
+			exit(1);
+		}
+		if (dtargets.len > 0 && strstr(device_rsh, "ssh") == (char *)NULL)
+		{
+			print_error("-4/-6 forces the address family, but the device "
+			    "remote shell '%s' is not ssh and cannot enforce it\n",
+			    device_rsh);
+			exit(1);
+		}
+	}
+
 	/* -e ships and execs a local script, which is meaningless for a device
 	 * (the "command" is a vendor CLI line, not a shell); reject the mix. */
 	if (eflag && dtargets.len > 0)
@@ -1112,6 +1194,8 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	 * Build the remote command vector: <rsh> [opts] [-l user] HOST [path] cmd
 	 */
 	push_remote_argv(inv, rsh);
+	if (fam_flag != (char *)NULL)		/* T23: ssh -4/-6 */
+		push_remote_argv(inv, (char *)fam_flag);
 	if (node_opts != NULL && *node_opts != '\0')
 	{
 		/* Split on whitespace so e.g. -o '-p 2222' reaches the remote
@@ -1315,22 +1399,52 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 		    && strstr(copy_prog, "scp") != NULL) ? (char *)"-P"
 							 : (char *)NULL;
 
+		/*
+		 * T23: a forced family the copy transport cannot enforce is an
+		 * error, as for the remote shell.  scp carries -4/-6; rsync folds
+		 * the flag into its -e ssh shell (fam_flag, set because the node
+		 * shell is ssh -- a non-ssh node shell already failed above); rcp
+		 * has no family flag, so reject -4/-6 with rcp.
+		 */
+		if (addr_family != AF_UNSPEC && !copy_rsync
+		    && strstr(copy_prog, "scp") == (char *)NULL)
+		{
+			print_error("-4/-6 forces the address family, but the copy "
+			    "program '%s' (rcp) cannot enforce it; use scp or rsync "
+			    "over ssh\n", copy_prog);
+			exit(1);
+		}
+
 		push_copy_argv(inv, copy_prog);
+		/* T23: force the family on the copy transport.  scp spells it
+		 * -4/-6 directly; rsync carries it inside its -e ssh string (via
+		 * fam_flag, below). */
+		if (addr_family != AF_UNSPEC && !copy_rsync
+		    && strstr(copy_prog, "scp") != (char *)NULL)
+			push_copy_argv(inv,
+			    (addr_family == AF_INET) ? (char *)"-4" : (char *)"-6");
 		if (copy_rsync)
 		{
-			/* rsync -p (preserve mode) -e "<shell> <opts>": the remote
-			 * shell and its node options ride inside rsync's own -e. */
+			/* rsync -p (preserve mode) -e "<shell> [-4/-6] <opts>": the
+			 * remote shell, any family flag, and node options ride inside
+			 * rsync's own -e.  fam_flag is set only when rsh is ssh. */
+			const char	*base = rsh;
+			char		*shell = (char *)NULL;
+
 			push_copy_argv(inv, "-p");
 			push_copy_argv(inv, "-e");
+			if (fam_flag != (char *)NULL)
+				base = shell = join_space(rsh, fam_flag);
 			if (node_opts != NULL && *node_opts != '\0')
 			{
-				char	*e = join_space(rsh, node_opts);
+				char	*e = join_space(base, node_opts);
 
 				push_copy_argv(inv, e);
 				free(e);
 			}
 			else
-				push_copy_argv(inv, rsh);
+				push_copy_argv(inv, (char *)base);
+			free(shell);
 		}
 		else if (node_opts != NULL && *node_opts != '\0')
 		{
@@ -1471,6 +1585,12 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 			exit(1);
 		}
 		push_device_argv(inv, device_rsh);
+		/* T23: force the family on the device transport too, when it is
+		 * ssh-family (the resolver already enforced it for every target). */
+		if (addr_family != AF_UNSPEC
+		    && strstr(device_rsh, "ssh") != (char *)NULL)
+			push_device_argv(inv,
+			    (addr_family == AF_INET) ? (char *)"-4" : (char *)"-6");
 		if (device_opts != NULL && *device_opts != '\0')
 		{
 			char	*copy, *t, *save;

@@ -36,7 +36,7 @@
  */
 extern char *__ypdomain;
 
-char *resolv_host(char *);
+char *resolv_host(char *, int);	/* name, address family (AF_UNSPEC/INET/INET6) */
 char **resolv_netgroup(char *);
 
 #endif /* _resolv_h */

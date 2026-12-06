@@ -62,6 +62,7 @@
 .Op Fl Fl device-rsh Ar device_remote_shell
 .Op Fl S Ar csh|tcsh|sh|ksh
 .Op Fl X Op Ar env_list
+.Op Fl 4 | Fl 6
 .Op Fl e
 .Op Fl E Ar environment_file
 .Op command
@@ -305,6 +306,29 @@ environment variables.  With an attached comma-separated
 .Ar env_list
 .Pq Fl X Ns Ar list ,
 only the named variables are kept; with no argument, all are ignored.
+.It Fl 4 , Fl 6
+Force the address family: resolve targets as IPv4
+.Pq Fl 4
+or IPv6
+.Pq Fl 6
+only, and, when the remote shell is
+.Xr ssh 1 Ns -family,
+pass it the matching
+.Fl 4 Ns / Ns Fl 6
+flag so the transport forces the same family.  A non-
+.Xr ssh 1 Ns -family
+transport
+.Pq Xr rsh 1 , Xr rcp 1
+has no such flag and cannot force the family on the wire, so
+.Fl 4 Ns / Ns Fl 6
+is refused with one rather than connecting over the wrong family.  With neither
+flag the system default is used.  A target with no address in the forced family
+is reported as an unknown host and skipped.  An IPv6 literal target is written in brackets,
+.Ar [address]
+or
+.Ar [address]:port ,
+so its colons are not mistaken for a port or context separator; a bare IPv6
+literal (no brackets) is accepted only where no colon-bearing syntax applies.
 .It Fl q
 Display the resolved configuration (remote shell, fanout, timeout, syntax,
 group path, node-list source) and exit.
