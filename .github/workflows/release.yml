@@ -54,7 +54,7 @@ jobs:
           fi
 
       - name: Stash the tarball for the RPM jobs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tarball
           path: dsh-*.tar.gz
@@ -88,7 +88,7 @@ jobs:
           ls -l out
 
       - name: Stash the RPMs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rpms-${{ matrix.tag }}
           path: out/*.rpm
