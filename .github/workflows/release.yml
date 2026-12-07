@@ -76,7 +76,7 @@ jobs:
         run: dnf -y install rpm-build gcc make autoconf automake readline-devel diffutils
 
       - name: Fetch the tarball
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: tarball
 
@@ -99,7 +99,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Collect all RPMs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: rpms-*
           merge-multiple: true
