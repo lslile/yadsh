@@ -42,7 +42,8 @@ PSSP-only codebase:
   `-n`/`-N`/`-a` forms. All three report `-V`/`--version` uniformly.
 - The grammars differ in sharp spots — notably `-t` is the remote-shell *syntax*
   in PSSP but the per-host *timeout* in DSM and CSM (which use `-S` for syntax).
-  [`docs/DIALECTS.md`](docs/DIALECTS.md) is a side-by-side guide.
+  The [Choosing a Dialect](https://github.com/lslile/yadsh/wiki/Choosing-a-Dialect)
+  wiki page is a side-by-side guide.
 
 ### Engine
 - Rewritten on a bounded pthreads worker pool (previously a `select()`/SIGCHLD

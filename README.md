@@ -25,8 +25,9 @@ yadsh builds one of three command-line grammars, chosen at configure time with
 All three share one engine and are coinstallable; `make install` also drops a
 `dsh` symlink pointing at whichever dialect the build selected as default. See
 `man dsh.pssp`, `man dsh.dsm`, `man dsh.csm`, and `man dshbak`, plus
-[`docs/DIALECTS.md`](docs/DIALECTS.md) for a side-by-side "how do I do X in each
-dialect" guide (the dialects differ in sharp spots, e.g. `-t` is the remote
+the [Choosing a Dialect](https://github.com/lslile/yadsh/wiki/Choosing-a-Dialect)
+guide for a side-by-side "how do I do X in each dialect" (the dialects differ in
+sharp spots, e.g. `-t` is the remote
 shell *syntax* in PSSP but the per-host *timeout* in DSM and CSM).
 
 ## Build
