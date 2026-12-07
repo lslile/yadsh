@@ -3,6 +3,15 @@
 Notable, user-visible changes. Pre-fork history is in
 [`CHANGELOG.md`](CHANGELOG.md); the full record is in the git log.
 
+## Unreleased
+
+### Bug fixes
+- `dsh.pssp`: the `getrlimit` limits shown in `-v` debug output were printed
+  with an `int` format specifier even though `rlim_t` is wider, which produced
+  garbled numbers on 64-bit systems and was undefined behavior. They are now
+  printed correctly as unsigned values. This also clears the CodeQL
+  `cpp/wrong-type-format-argument` findings.
+
 ## 2.1.0
 
 ### Networking
