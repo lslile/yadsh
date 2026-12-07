@@ -3,7 +3,32 @@
 Notable, user-visible changes. Pre-fork history is in
 [`CHANGELOG.md`](CHANGELOG.md); the full record is in the git log.
 
-## Unreleased
+## 2.1.0
+
+### Networking
+- IPv6 across all three dialects: hostnames and literals resolve over IPv4 or
+  IPv6 (via `getaddrinfo`), following the system's own preference by default.
+  `-4`/`-6` force a family — resolution requires an address in it (else the
+  target is reported unknown and skipped), and the matching `-4`/`-6` flag is
+  passed to an `ssh`-family transport so it forces the family on the wire. A
+  non-`ssh` transport (`rsh`/`rcp`) has no such flag and cannot enforce the
+  family, so `-4`/`-6` with one is refused rather than connecting over the
+  wrong family. An IPv6 literal target is written in brackets, `[address]` or
+  `[address]:port` (DSM/CSM; PSSP uses a bare literal), and the `scp`/`rsync`
+  copy destination brackets it automatically.
+- Transport programs are now classified by their basename rather than a
+  whole-path substring match, so a remote-shell path such as
+  `/home/sshuser/bin/rsh` is no longer misread as `ssh`. `ssh` and `scp` match
+  an exact basename; `rsync` matches a basename containing `rsync` (per the DSM
+  specification).
+
+### Build and portability
+- Builds cleanly on EL7 (gcc 4.8.5): a C99 `restrict` qualifier in a test stub
+  that the compiler's default gnu90 mode rejected has been removed, so the test
+  suite compiles and passes there. `INSTALL.md` documents the EL7/CentOS 7
+  build recipe (use a stable vault mirror; run `autoreconf -fi` first).
+
+## 2.0.0
 
 First modern release of the C reimplementation. Highlights since the 1.22
 PSSP-only codebase:
@@ -23,18 +48,6 @@ PSSP-only codebase:
 - Rewritten on a bounded pthreads worker pool (previously a `select()`/SIGCHLD
   reactor): portable off Linux, no watchdog or hot-spin, and race-free
   per-host output under a single stdout lock.
-
-### Networking
-- IPv6 across all three dialects: hostnames and literals resolve over IPv4 or
-  IPv6 (via `getaddrinfo`), following the system's own preference by default.
-  `-4`/`-6` force a family — resolution requires an address in it (else the
-  target is reported unknown and skipped), and the matching `-4`/`-6` flag is
-  passed to an `ssh`-family transport so it forces the family on the wire. A
-  non-`ssh` transport (`rsh`/`rcp`) has no such flag and cannot enforce the
-  family, so `-4`/`-6` with one is refused rather than connecting over the
-  wrong family. An IPv6 literal target is written in brackets, `[address]` or
-  `[address]:port` (DSM/CSM; PSSP uses a bare literal), and the `scp`/`rsync`
-  copy destination brackets it automatically.
 
 ### dshbak
 - Reimplemented in C — no more Perl or `Digest::MD5` dependency. `-c` coalesces
