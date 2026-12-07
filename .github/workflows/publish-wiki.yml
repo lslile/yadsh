@@ -1,0 +1,62 @@
+name: Publish wiki
+
+# The authoritative wiki source lives in docs/wiki/ in this repo, so it goes
+# through the same review path as code (PR, CI, signed commits). On merge to
+# main this job mirrors docs/wiki/ into the GitHub wiki, which is otherwise a
+# read-only published view.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/wiki/**'
+      - '.github/workflows/publish-wiki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Publish docs/wiki to the GitHub wiki
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          # Safety: never run with an empty source (rsync --delete would wipe the wiki).
+          if ! ls docs/wiki/*.md >/dev/null 2>&1; then
+            echo "docs/wiki has no .md files; refusing to publish." >&2
+            exit 1
+          fi
+
+          work="$(mktemp -d)"
+          git clone \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" \
+            "$work/wiki"
+
+          # Mirror docs/wiki/ into the wiki, removing pages deleted from the repo.
+          # .git is excluded so the wiki's history is preserved.
+          rsync -a --delete --exclude='.git' docs/wiki/ "$work/wiki/"
+
+          cd "$work/wiki"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git status --porcelain | grep -q .; then
+            git add -A
+            git commit -m "wiki: publish from docs/wiki @ ${GITHUB_SHA:0:12}"
+            git push origin master
+            echo "Published docs/wiki to the wiki."
+          else
+            echo "Wiki already up to date."
+          fi
