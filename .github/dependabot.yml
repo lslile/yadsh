@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # yadsh has no package-manager manifests (pure C / autotools), so the only
+  # dependencies Dependabot can track are the GitHub Actions used by CI.
+  # This keeps those action versions current (e.g. off deprecated Node runtimes).
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"
