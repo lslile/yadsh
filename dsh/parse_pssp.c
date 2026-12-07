@@ -307,9 +307,11 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	{
 		perror("getrlimit");
 	} else {
-		debug_msg("RLIMIT_NOFILE = %d (%d)\n",
-		    rl.rlim_cur, rl.rlim_max);
-		debug_msg("maximum fanout: %d\n", MAX_FANOUT(rl.rlim_cur));
+		debug_msg("RLIMIT_NOFILE = %llu (%llu)\n",
+		    (unsigned long long)rl.rlim_cur,
+		    (unsigned long long)rl.rlim_max);
+		debug_msg("maximum fanout: %llu\n",
+		    (unsigned long long)MAX_FANOUT(rl.rlim_cur));
 		if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 3)
 			max_fanout = MAX_FANOUT(rl.rlim_cur);
 	}
@@ -320,8 +322,9 @@ parse_invocation(int argc, char **argv, struct invocation *inv)
 	{
 		perror("getrlimit");
 	} else {
-		debug_msg("RLIMIT_NPROC = %d (%d)\n",
-		    rl.rlim_cur, rl.rlim_max);
+		debug_msg("RLIMIT_NPROC = %llu (%llu)\n",
+		    (unsigned long long)rl.rlim_cur,
+		    (unsigned long long)rl.rlim_max);
 		/* XXX Reduce fanout if necessary */
 	}
 #endif /* defined(RLIMIT_NPROC) */
