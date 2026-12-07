@@ -1,0 +1,52 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: '27 4 * * 1'   # weekly, Monday 04:27 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL (c-cpp)
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: c-cpp
+          build-mode: manual
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libreadline-dev
+
+      # Build every dialect so CodeQL traces all three parsers (pssp/dsm/csm),
+      # not just the default. CodeQL wraps the compiler, so each `make` is
+      # captured; `make clean` between dialects resets objects for the next one.
+      - name: Build all dialects
+        run: |
+          autoreconf -fi
+          for d in pssp dsm csm; do
+            ./configure --enable-dialect="$d"
+            make
+            make clean
+          done
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:c-cpp"
