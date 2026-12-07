@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: |
@@ -64,7 +64,7 @@ jobs:
         run: dnf -y install git
 
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: dnf -y install gcc make autoconf automake diffutils grep readline-devel
@@ -86,7 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Build in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
@@ -104,7 +104,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Build in an OpenBSD VM
         uses: vmactions/openbsd-vm@v1
         with:
@@ -123,7 +123,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Build in a NetBSD VM
         uses: vmactions/netbsd-vm@v1
         with:
@@ -152,7 +152,7 @@ jobs:
         run: dnf -y install git
 
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: dnf -y install gcc make autoconf automake diffutils grep libasan libubsan readline-devel
@@ -184,7 +184,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Make ASLR entropy TSan-compatible
         run: sudo sysctl -w vm.mmap_rnd_bits=28
