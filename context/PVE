@@ -302,6 +302,12 @@ def guest_tags(res):
     return [t for t in raw.split() if t]
 
 
+# An id as vmid_match() accepts it: ASCII decimal digits, capped at 18 so an
+# overlong string is rejected before int() can trip Python's int-string
+# conversion limit.  (A regex, not str.isascii(): EL7/EL8 ship Python 3.6.)
+VMID_RE = re.compile(r"[0-9]{1,18}")
+
+
 def vmid_match(vmid, spec):
     """True if vmid satisfies a vmid filter spec: an exact id (101), an
     inclusive range (100-120), or an open range (100- or -120).  Both the vmid
@@ -314,21 +320,17 @@ def vmid_match(vmid, spec):
         n = vmid                            # a real int needs no conversion
     else:
         s = str(vmid)
-        # Same length cap as the bounds below: an overlong digit string is not
-        # a vmid and would trip Python's int-string conversion limit.
-        if not (s.isascii() and s.isdigit() and len(s) <= 18):
+        if not VMID_RE.fullmatch(s):
             return False
         n = int(s)
     if n < 0:
         return False
 
     def bound(b):
-        # ("" is a valid open end -> None); otherwise ASCII decimal only, and
-        # short enough to be a real id -- a very long digit string is not a
-        # vmid and would also trip Python's int-string conversion limit.
+        # "" is a valid open end -> None; otherwise it must look like an id.
         if b == "":
             return True, None
-        if b.isascii() and b.isdigit() and len(b) <= 18:
+        if VMID_RE.fullmatch(b):
             return True, int(b)
         return False, None
 

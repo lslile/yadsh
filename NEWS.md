@@ -6,6 +6,9 @@ Notable, user-visible changes. Pre-fork history is in
 ## Unreleased
 
 ### Bug fixes
+- The PVE context helper now works on Python 3.6 (the `python3` of EL7 and EL8):
+  a numeric `vmid=` filter crashed there on `str.isascii()`, which needs
+  Python 3.7 ([#14](https://github.com/lslile/yadsh/issues/14)).
 - `dsh.pssp`: the `getrlimit` limits shown in `-v` debug output were printed
   with an `int` format specifier even though `rlim_t` is wider, which produced
   garbled numbers on 64-bit systems and was undefined behavior. They are now
