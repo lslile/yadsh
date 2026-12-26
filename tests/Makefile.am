@@ -23,6 +23,7 @@ AM_TESTS_ENVIRONMENT = \
 	DSH='$(abs_top_builddir)/dsh/$(dsh_binary)'; export DSH; \
 	DSHBAK='$(abs_top_builddir)/dshbak/dshbak'; export DSHBAK; \
 	FAKE_RCMD='$(abs_srcdir)/fake-rcmd'; export FAKE_RCMD; \
+	PVE_SYSTEM_CONF='$(sysconfdir)/yadsh/context/PVE.conf'; export PVE_SYSTEM_CONF; \
 	DSHPATH=''; export DSHPATH; \
 	unset DSH_COLLATE FANOUT DSH_TIMEOUT HN_METHOD DSH_DEBUG WCOLL \
 	      RCMD_PGM DSH_REMOTE_CMD \

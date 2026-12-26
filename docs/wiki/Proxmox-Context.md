@@ -54,6 +54,8 @@ Settings are read from an INI file, user file winning key by key:
 1. `~/.config/yadsh/context/PVE.conf` (honoring `$XDG_CONFIG_HOME`) - **must be
    mode 0600**; the only place a `token_secret` may appear.
 2. `SYSCONFDIR/yadsh/context/PVE.conf` - system, non-secret cluster definitions.
+   `SYSCONFDIR` is `/usr/local/etc` for a default source build and `/etc` for
+   the RPMs; `dsh.dsm -N PVE:help` prints the exact path.
 
 A minimal cluster stanza:
 

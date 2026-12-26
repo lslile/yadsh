@@ -35,6 +35,9 @@ Makefile.in
 /dsh/dsh.csm
 /dshbak/dshbak
 
+# Generated context helper (from the .in template)
+/context/PVE
+
 # Generated man pages (from the .in templates)
 /dsh/dsh.pssp.1
 /dsh/dsh.dsm.1

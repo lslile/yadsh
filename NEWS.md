@@ -11,6 +11,14 @@ Notable, user-visible changes. Pre-fork history is in
   garbled numbers on 64-bit systems and was undefined behavior. They are now
   printed correctly as unsigned values. This also clears the CodeQL
   `cpp/wrong-type-format-argument` findings.
+- The PVE context helper now reads its system config from
+  `SYSCONFDIR/yadsh/context/PVE.conf`, as its man page documents, instead of
+  always `/etc/yadsh/context/PVE.conf`
+  ([#13](https://github.com/lslile/yadsh/issues/13)). **Upgrade note:** a
+  source build with the default prefix now reads
+  `/usr/local/etc/yadsh/context/PVE.conf`. If you have a config under `/etc`,
+  move it there or configure with `--sysconfdir=/etc`. The RPMs still use
+  `/etc`, and the per-user config file is unaffected.
 
 ## 2.1.0
 

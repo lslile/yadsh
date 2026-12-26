@@ -106,7 +106,7 @@ def config_paths():
         home = os.environ.get("HOME")
         user = (os.path.join(home, ".config", "yadsh", "context", "PVE.conf")
                 if home else None)
-    system = "/etc/yadsh/context/PVE.conf"
+    system = "@sysconfdir@/yadsh/context/PVE.conf"
     return [p for p in (system, user) if p]
 
 
@@ -559,9 +559,9 @@ filtered selector must use the explicit PVE: prefix (PVE:cluster:filters).  The
 CONFIGURATION
   Per-cluster settings live in an INI file, read from (user wins, key by key):
     $XDG_CONFIG_HOME/yadsh/context/PVE.conf   (else ~/.config/yadsh/context/PVE.conf)
-    /etc/yadsh/context/PVE.conf
+    @sysconfdir@/yadsh/context/PVE.conf
   A token_secret may appear ONLY in the user file, which must be mode 0600;
-  /etc holds non-secret cluster definitions.  Minimal stanza:
+  the system file holds non-secret cluster definitions.  Minimal stanza:
 
     [unistd]
     url          = https://pve.unistd.com:8006
