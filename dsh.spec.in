@@ -63,6 +63,7 @@ for dialect in pssp dsm csm; do
 	  ../../configure \
 		--prefix=%{_prefix} \
 		--bindir=%{_bindir} \
+		--sysconfdir=%{_sysconfdir} \
 		--libexecdir=%{_libexecdir} \
 		--mandir=%{_mandir} \
 		--enable-dialect=$dialect \

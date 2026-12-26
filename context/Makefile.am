@@ -9,18 +9,24 @@
 # "PVE:...", "-C PVE" and the documented examples find it on a case-sensitive
 # filesystem.  Its manual page keeps the conventional lowercase file name.
 contextexecdir = $(libexecdir)/yadsh/context
-dist_contextexec_SCRIPTS = PVE
+contextexec_SCRIPTS = PVE
 
 man_MANS = dsh.context.pve.1
-CLEANFILES = dsh.context.pve.1
-EXTRA_DIST = dsh.context.pve.1.in
+CLEANFILES = PVE dsh.context.pve.1
+EXTRA_DIST = PVE.in dsh.context.pve.1.in
 
-# Substitute the compiled-in locations into the man page so it documents the
-# actual paths this build installs to.
+# Substitute the configured locations into the helper and its man page, so the
+# system config file the helper reads is the one the man page documents.
 edit = sed \
 	-e 's,@libexecdir\@,$(libexecdir),g' \
 	-e 's,@sysconfdir\@,$(sysconfdir),g' \
 	-e 's,@VERSION\@,$(VERSION),g'
+
+PVE: Makefile $(srcdir)/PVE.in
+	rm -f PVE PVE.tmp
+	$(edit) $(srcdir)/PVE.in > PVE.tmp
+	chmod +x PVE.tmp
+	mv PVE.tmp PVE
 
 dsh.context.pve.1: Makefile $(srcdir)/dsh.context.pve.1.in
 	rm -f dsh.context.pve.1

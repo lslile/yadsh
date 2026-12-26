@@ -8,6 +8,10 @@ set -e
 
 PVE=${PVE:-../context/PVE}
 
+# The import tests below load the helper as a module; do not let Python leave a
+# __pycache__ beside it in the build tree (distcheck rejects the leftovers).
+PYTHONDONTWRITEBYTECODE=1; export PYTHONDONTWRITEBYTECODE
+
 if ! command -v python3 >/dev/null 2>&1; then
 	echo "context-pve: SKIP (no python3)"; exit 77
 fi
@@ -35,6 +39,26 @@ python3 "$PVE" help </dev/null | grep -q 'PVE.conf' || { echo "help: no config d
 python3 "$PVE" </dev/null | grep -qi 'token_secret' || { echo "bare: no config docs"; exit 1; }
 python3 "$PVE" help </dev/null | grep -q 'INTROSPECTION' || {
 	echo "help: no introspection section"; exit 1; }
+
+# -- the system config path follows the configured sysconfdir, in both the code
+#    and the help text.  `make check' passes the expected path in
+#    PVE_SYSTEM_CONF; a direct run only checks that the template was expanded. --
+if grep -q '@sysconfdir@' "$PVE"; then
+	echo "sysconfdir: unexpanded @sysconfdir@ in $PVE"; exit 1
+fi
+if [ -n "$PVE_SYSTEM_CONF" ]; then
+	python3 - "$PVE" "$PVE_SYSTEM_CONF" <<'PY' || { echo "sysconfdir: wrong system config path"; exit 1; }
+import importlib.util, importlib.machinery, sys
+loader = importlib.machinery.SourceFileLoader("pvehelper", sys.argv[1])
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+want = sys.argv[2]
+got = m.config_paths()[0]
+assert got == want, "config_paths: got %r, want %r" % (got, want)
+assert want in [l.strip() for l in m.DOCS.splitlines()], "help text lacks %r" % want
+PY
+fi
 
 # -- an unknown op fails loud. -------------------------------------------------
 if python3 "$PVE" bogus </dev/null >/dev/null 2>&1; then
@@ -146,12 +170,12 @@ chmod 0600 "$badcfg/yadsh/context/PVE.conf"
 if out=$(printf 'c:class=node\n' | XDG_CONFIG_HOME="$badcfg" python3 "$PVE" nodes 2>&1); then
 	echo "malformed config: expected failure"; printf '%s\n' "$out"; rm -rf "$badcfg"; exit 1
 fi
-# Tie the match to OUR temp file's path: config_paths() reads the fixed system
-# file /etc/yadsh/context/PVE.conf first (XDG_CONFIG_HOME redirects only the
-# USER file), so a malformed system file must not give a false pass -- the
+# Tie the match to OUR temp file's path: config_paths() reads the system
+# file SYSCONFDIR/yadsh/context/PVE.conf first (XDG_CONFIG_HOME redirects only
+# the USER file), so a malformed system file must not give a false pass -- the
 # error has to name the temp file we wrote.
 printf '%s\n' "$out" | grep -q "malformed config .*$badcfg" || {
-	echo "malformed config: error did not name the temp file (stray /etc config?)"
+	echo "malformed config: error did not name the temp file (stray system config?)"
 	printf '%s\n' "$out"; rm -rf "$badcfg"; exit 1; }
 if printf '%s\n' "$out" | grep -qi 'traceback'; then
 	echo "malformed config: leaked a traceback"; printf '%s\n' "$out"; rm -rf "$badcfg"; exit 1
