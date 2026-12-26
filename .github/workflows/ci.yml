@@ -81,6 +81,41 @@ jobs:
       - name: Test
         run: make check
 
+  # The jobs above build the default (pssp) dialect, whose `make check' skips
+  # the dsm-only tests.  Run those on EL8, whose Python 3.6 is the oldest the PVE
+  # context helper supports here (EL7 has it too; see the note at the top).
+  test-dsm-el8:
+    name: DSM tests (almalinux:8)
+    runs-on: ubuntu-latest
+    container: almalinux:8
+    steps:
+      - name: Install git (needed by the checkout action)
+        run: dnf -y install git
+
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: dnf -y install gcc make autoconf automake diffutils grep readline-devel python3
+
+      - name: Regenerate the build system
+        run: autoreconf -fi
+
+      - name: Configure (DSM dialect)
+        run: ./configure --enable-dialect=dsm
+
+      - name: Build
+        run: make
+
+      - name: Test
+        run: make check || { echo '----- tests/test-suite.log -----'; cat tests/test-suite.log; exit 1; }
+
+      # A skipped test still passes `make check'; make sure this one really ran.
+      - name: Verify the PVE helper test ran
+        run: |
+          python3 -V
+          grep '^:test-result: PASS' tests/context-pve.trs
+
   build-freebsd:
     name: Build (FreeBSD)
     runs-on: ubuntu-latest
