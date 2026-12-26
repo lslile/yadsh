@@ -3,7 +3,7 @@
 Notable, user-visible changes. Pre-fork history is in
 [`CHANGELOG.md`](CHANGELOG.md); the full record is in the git log.
 
-## Unreleased
+## 2.1.2
 
 ### Bug fixes
 - The PVE context helper now works on Python 3.6 (the `python3` of EL7 and EL8):
